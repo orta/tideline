@@ -1,0 +1,75 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://tideline.invalid/schemas/manifest.json",
+  "title": "CurrentManifest",
+  "description": "User-approved description of what a current may reach. The improver agent never edits this file.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "version", "name", "schedule", "net", "native", "secrets"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$" },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "description": { "type": "string", "maxLength": 500 },
+    "schedule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["everyMinutes"],
+      "properties": { "everyMinutes": { "type": "integer", "minimum": 1, "maximum": 1440 } }
+    },
+    "net": {
+      "description": "Hosts passed to --allow-net. Plain hostnames only: no wildcards, commas or schemes.",
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?$"
+      }
+    },
+    "native": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "ax.readWindow",
+          "calendar.events",
+          "contacts.lookup",
+          "audio.capture",
+          "audio.transcribe",
+          "notify",
+          "signal.messages",
+          "slack.messages"
+        ]
+      }
+    },
+    "secrets": {
+      "type": "array",
+      "maxItems": 10,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,39}$" }
+    },
+    "setup": {
+      "description": "How the app asks for each secret, keyed by secret name. Text only; it grants nothing.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,39}$" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["label"],
+        "properties": {
+          "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "help": { "type": "string", "maxLength": 300 },
+          "url": { "type": "string", "pattern": "^https://[^\\s]+$", "maxLength": 300 },
+          "importFrom": { "enum": ["gh"] }
+        }
+      }
+    },
+    "priority": {
+      "description": "\"low\": a tide reads this current's observations only after every other current's, so a busy source (email) never holds up the rest. Grants nothing.",
+      "enum": ["normal", "low"]
+    },
+    "urgentKinds": {
+      "description": "Observation kinds that trigger a tide immediately.",
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z0-9_.-]{1,64}$" }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "id": "github",
+  "version": "0.1.0",
+  "name": "GitHub",
+  "description": "Your GitHub notifications: review requests, mentions, assignments and replies.",
+  "schedule": { "everyMinutes": 5 },
+  "net": ["api.github.com"],
+  "native": [],
+  "secrets": ["token"],
+  "setup": {
+    "token": {
+      "label": "Personal access token",
+      "help": "A classic token with the notifications and repo scopes. Fine-grained tokens can't read notifications.",
+      "url": "https://github.com/settings/tokens/new?scopes=notifications,repo&description=Tideline",
+      "importFrom": "gh"
+    }
+  },
+  "urgentKinds": ["review_requested", "mention", "team_mention", "assign"]
+}

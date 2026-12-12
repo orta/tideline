@@ -1,0 +1,13 @@
+{
+  "id": "login",
+  "version": "0.1.0",
+  "name": "Login",
+  "description": "Test current: polls only with a good token, and remembers who it is like GitHub's does.",
+  "schedule": { "everyMinutes": 5 },
+  "net": [],
+  "native": [],
+  "secrets": ["token"],
+  "setup": {
+    "token": { "label": "Token", "help": "Starts with good-.", "importFrom": "gh" }
+  }
+}

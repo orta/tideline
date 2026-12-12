@@ -1,0 +1,19 @@
+{
+  "id": "jmap",
+  "version": "0.1.2",
+  "name": "Email",
+  "description": "New mail in your Fastmail inbox, read over JMAP with a read-only token. Mailing lists, newsletters and automated mail are left out, and email ranks below your other sources.",
+  "schedule": { "everyMinutes": 15 },
+  "net": ["api.fastmail.com", "phl.api.fastmail.com"],
+  "native": [],
+  "secrets": ["token"],
+  "setup": {
+    "token": {
+      "label": "Fastmail API token",
+      "help": "A read-only JMAP token. In Fastmail: Settings → Privacy & Security → Manage API tokens → New API token, type JMAP, with Read-only access.",
+      "url": "https://www.fastmail.help/hc/en-us/articles/5254602856719"
+    }
+  },
+  "priority": "low",
+  "urgentKinds": []
+}

@@ -1,0 +1,11 @@
+{
+  "workbench.colorCustomizations": {
+    "activityBar.background": "#006994",
+    "activityBar.foreground": "#ffffff",
+    "activityBar.inactiveForeground": "#a8d8e8",
+    "activityBar.border": "#004f6e",
+    "activityBar.activeBorder": "#ffffff",
+    "activityBarBadge.background": "#ffb454",
+    "activityBarBadge.foreground": "#1a1a1a"
+  }
+}

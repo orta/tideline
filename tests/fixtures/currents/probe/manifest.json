@@ -1,0 +1,10 @@
+{
+  "id": "probe",
+  "version": "0.1.0",
+  "name": "Probe",
+  "description": "Test current that tries to reach outside its sandbox.",
+  "schedule": { "everyMinutes": 5 },
+  "net": ["api.github.com"],
+  "native": [],
+  "secrets": ["token"]
+}

@@ -1,0 +1,37 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://tideline.invalid/schemas/observation.json",
+  "title": "Observation",
+  "description": "What a current reports. Comes from a sandboxed subprocess, so the daemon validates it before storing.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["sourceRef", "kind", "occurredAt", "actors", "summary"],
+  "properties": {
+    "sourceRef": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 512,
+      "pattern": "^[a-z0-9-]+:\\S"
+    },
+    "kind": { "type": "string", "pattern": "^[a-z0-9_.-]{1,64}$" },
+    "occurredAt": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "actors": { "type": "array", "maxItems": 50, "items": { "$ref": "#/definitions/identity" } },
+    "summary": { "type": "string", "maxLength": 1000 },
+    "payload": {}
+  },
+  "definitions": {
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["system", "handle"],
+      "properties": {
+        "system": { "type": "string", "pattern": "^[a-z0-9-]{1,40}$" },
+        "handle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 }
+      }
+    }
+  }
+}

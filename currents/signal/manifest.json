@@ -1,0 +1,11 @@
+{
+  "id": "signal",
+  "version": "0.1.0",
+  "name": "Signal",
+  "description": "New messages in the Signal chats you choose, read from Signal Desktop on this Mac. Disappearing and view-once messages, spoilers and code are left out.",
+  "schedule": { "everyMinutes": 2 },
+  "net": [],
+  "native": ["signal.messages"],
+  "secrets": [],
+  "urgentKinds": ["mention"]
+}

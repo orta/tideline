@@ -1,0 +1,4 @@
+{
+  "about": "Which Slack conversations Tideline reads. Tideline's Settings and Claude both edit this file. Only workspaces turned on in Settings are ever read: this file picks conversations inside them. Key a workspace by its team id (as Settings writes it) or its name. A conversation is {\"id\": \"C0123ABCD\"}, {\"name\": \"#incidents\"} or, for a direct message, {\"name\": \"@sam\"}; give both id and name when you know them. \"star\": true marks one that matters most. \"directMessages\": true reads every DM and group DM in that workspace.",
+  "workspaces": {}
+}

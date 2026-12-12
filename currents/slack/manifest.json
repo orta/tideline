@@ -1,0 +1,11 @@
+{
+  "id": "slack",
+  "version": "0.1.0",
+  "name": "Slack",
+  "description": "New messages in the Slack channels and DMs you choose, read from Slack Desktop's cache on this Mac. Code is left out.",
+  "schedule": { "everyMinutes": 2 },
+  "net": [],
+  "native": ["slack.messages"],
+  "secrets": [],
+  "urgentKinds": ["direct", "mention"]
+}

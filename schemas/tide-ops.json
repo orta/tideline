@@ -1,0 +1,141 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://tideline.invalid/schemas/tide-ops.json",
+  "title": "TideOps",
+  "description": "The only thing a tide can produce. Item refs are i<n> (existing items) or n<n> (items created earlier in the same response); observation refs are o<n>.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["ops"],
+  "properties": {
+    "ops": { "type": "array", "maxItems": 200, "items": { "$ref": "#/definitions/op" } }
+  },
+  "definitions": {
+    "itemRef": { "type": "string", "pattern": "^[in][0-9]{1,4}$" },
+    "obsRef": { "type": "string", "pattern": "^o[0-9]{1,4}$" },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["system", "handle"],
+      "properties": {
+        "system": { "type": "string", "pattern": "^[a-z0-9-]{1,40}$" },
+        "handle": { "type": "string", "minLength": 1, "maxLength": 200 }
+      }
+    },
+    "role": { "enum": ["requester", "stakeholder", "waiting_on", "should_tell"] },
+    "op": {
+      "anyOf": [
+        { "$ref": "#/definitions/create" },
+        { "$ref": "#/definitions/attach_evidence" },
+        { "$ref": "#/definitions/merge" },
+        { "$ref": "#/definitions/link_person" },
+        { "$ref": "#/definitions/rescore" },
+        { "$ref": "#/definitions/wash_out" },
+        { "$ref": "#/definitions/suggest_tell" }
+      ]
+    },
+    "create": {
+      "description": "A new floating item. key (n1, n2, ...) lets later ops in this response refer to it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "key", "title", "importance", "evidence"],
+      "properties": {
+        "op": { "const": "create" },
+        "key": { "type": "string", "pattern": "^n[0-9]{1,4}$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "importance": { "type": "number", "minimum": 0, "maximum": 1 },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": { "$ref": "#/definitions/obsRef" }
+        },
+        "people": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["identity", "role"],
+            "properties": {
+              "identity": { "$ref": "#/definitions/identity" },
+              "role": { "$ref": "#/definitions/role" }
+            }
+          }
+        }
+      }
+    },
+    "attach_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "item", "evidence"],
+      "properties": {
+        "op": { "const": "attach_evidence" },
+        "item": { "$ref": "#/definitions/itemRef" },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": { "$ref": "#/definitions/obsRef" }
+        }
+      }
+    },
+    "merge": {
+      "description": "Fold item `from` into item `into`. Only floating items can be merged away.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "from", "into"],
+      "properties": {
+        "op": { "const": "merge" },
+        "from": { "$ref": "#/definitions/itemRef" },
+        "into": { "$ref": "#/definitions/itemRef" },
+        "reason": { "type": "string", "maxLength": 300 }
+      }
+    },
+    "link_person": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "item", "identity", "role"],
+      "properties": {
+        "op": { "const": "link_person" },
+        "item": { "$ref": "#/definitions/itemRef" },
+        "identity": { "$ref": "#/definitions/identity" },
+        "role": { "$ref": "#/definitions/role" }
+      }
+    },
+    "rescore": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "item", "importance"],
+      "properties": {
+        "op": { "const": "rescore" },
+        "item": { "$ref": "#/definitions/itemRef" },
+        "importance": { "type": "number", "minimum": 0, "maximum": 1 },
+        "reason": { "type": "string", "maxLength": 300 }
+      }
+    },
+    "wash_out": {
+      "description": "Retire a floating item that no longer needs attention. Kept items cannot be washed out.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "item", "reason"],
+      "properties": {
+        "op": { "const": "wash_out" },
+        "item": { "$ref": "#/definitions/itemRef" },
+        "reason": { "type": "string", "maxLength": 300 }
+      }
+    },
+    "suggest_tell": {
+      "description": "Someone who should hear about this when it is done.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "item", "identity", "message"],
+      "properties": {
+        "op": { "const": "suggest_tell" },
+        "item": { "$ref": "#/definitions/itemRef" },
+        "identity": { "$ref": "#/definitions/identity" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 300 }
+      }
+    }
+  }
+}
