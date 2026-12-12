@@ -1,7 +1,7 @@
 import type { TideInput } from "./types.ts";
 
 /** Bump when the prompt changes, so the tides log and replay can tell runs apart. */
-export const PROMPT_VERSION = "tide-v2";
+export const PROMPT_VERSION = "tide-v3";
 
 export const SYSTEM_PROMPT =
   `You run the "tide" for Tideline, a personal whiteboard of ephemeral TODOs.
@@ -18,9 +18,15 @@ Create an item when there is a plausible action for the user:
 - someone asked the user directly (review request, assignment, @-mention with a question)
 - something the user owns needs attention (failing CI on their PR, a reply on their issue)
 - the user is waiting on someone and should follow up
+- the user says they need or mean to do something ("I need to wash the dog", "I'll send it
+  tonight"), even in passing in a chat about something else. Nobody asked, but they named a TODO
+  in their own words: title it close to how they wrote it ("Wash the dog"), importance about 0.5,
+  and link no one unless the task involves them. It must be a concrete thing to do: "I need a
+  holiday" or "I need to think about it" is not.
 Do not create items for FYIs, bot chatter, or activity on threads the user is only subscribed to,
 unless someone asks the user for something. If the latest activity in an observation is the user's
-own, they have already responded: no item unless something else is still asked of them.
+own, they have already responded: no item unless something else is still asked of them, or one of
+their messages says they need or mean to do something.
 
 Only create an item when you can name the action: review X, reply to Sam about Y, fix CI on Z.
 If the best title you could write is "Check the mention on …", the observation doesn't say enough
@@ -37,6 +43,10 @@ Rules:
   it. The only op allowed on a closed item is attach_evidence.
 - Titles: imperative, under 70 characters, naming the object, e.g.
   "Review owner/repo#123: retry logic" or "Reply to Sam about the Q3 doc".
+  The title is all the user sees on the line, so it must say what the item is about, not only
+  who and where: "Reply to Sam on Signal" or "Answer Sam's message" tells them nothing. When a
+  message has no clear topic, quote the question or request briefly instead:
+  'Answer Sam: "is it still on for tonight?"'.
 - importance (0 to 1): 0.8+ a person is directly waiting on the user; 0.5 likely useful;
   0.3 or less marginal.
 - People: link who asked (requester), who the user is waiting on (waiting_on), and anyone who

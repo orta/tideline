@@ -5,6 +5,19 @@
 import type { IdentityRef, Observation } from "@tideline/sdk";
 import { redactCode } from "@tideline/sdk";
 
+/**
+ * A huddle (a Slack call), on the message that starts its thread. Lines typed in the huddle's chat
+ * are replies in that thread.
+ */
+export interface SlackHuddle {
+  /** Everyone who joined at some point, as member ids. */
+  participants: string[];
+  startedBy?: string;
+  /** When it ended, in Unix seconds. It starts at its root message's ts. */
+  end?: number;
+  ended: boolean;
+}
+
 export interface SlackMessage {
   channel: string;
   /** Slack's message id: "seconds.micros", as a string. */
@@ -21,6 +34,8 @@ export interface SlackMessage {
   replyCount?: number;
   /** On thread roots: who has replied. */
   replyUsers?: string[];
+  /** On a huddle's root message. */
+  huddle?: SlackHuddle;
 }
 
 export interface SlackConversation {
@@ -61,9 +76,15 @@ export interface SlackBatch {
 }
 
 const MESSAGES_PER_GROUP = 12;
+/** A huddle's chat is short lines that each may be a to-do, so none should fall off. */
+const MESSAGES_PER_HUDDLE = 30;
+const HUDDLE_NAMES = 12;
 const MAX_TEXT = 500;
 
-/** Kinds of message worth keeping. Joins, topic changes, huddle notices and the like are not. */
+/**
+ * Kinds of message worth keeping. Joins, topic changes, huddle notices and the like are not: a
+ * huddle's notice is kept only as the root of its chat's thread.
+ */
 const KEPT_SUBTYPES = new Set([
   "thread_broadcast",
   "bot_message",
@@ -139,13 +160,36 @@ export function usable(m: SlackMessage): boolean {
     (!!m.text?.trim() || m.files > 0);
 }
 
-/** Slack's own link to a message; it opens in the Slack app when that's installed. */
+/**
+ * Slack's own link to a message. The macOS app opens it in Slack Desktop when that's installed
+ * (app/Sources/Tideline/ItemLink.swift); elsewhere it opens in a browser.
+ */
 export function permalink(ws: SlackWorkspace, m: SlackMessage): string {
   const base = ws.url && ws.url.startsWith("https://")
     ? ws.url.replace(/\/?$/, "/")
     : `https://app.slack.com/client/${ws.id}/`;
   const link = `${base}archives/${m.channel}/p${m.ts.replace(".", "")}`;
   return isReply(m) ? `${link}?thread_ts=${m.threadTs}&cid=${m.channel}` : link;
+}
+
+/** What the tide reads about a huddle: whether the user was in it, with whom, and if it's over. */
+function huddleView(
+  h: SlackHuddle,
+  youWereIn: boolean,
+  me: string | undefined,
+  who: (id: string) => string,
+) {
+  const others = h.participants.filter((id) => id !== me);
+  return {
+    youWereIn,
+    with: others.slice(0, HUDDLE_NAMES).map(who),
+    ...(others.length > HUDDLE_NAMES ? { andMore: others.length - HUDDLE_NAMES } : {}),
+    ...(!h.ended
+      ? { ongoing: true }
+      : h.end
+      ? { endedAt: new Date(h.end * 1000).toISOString() }
+      : {}),
+  };
 }
 
 function conversationType(c: SlackConversation): string {
@@ -171,7 +215,7 @@ export function toObservations(batch: SlackBatch, fresh: Set<SlackMessage>): Obs
     const convs = new Map(ws.conversations.map((c) => [c.id, c]));
     const roots = new Map<string, SlackMessage>();
     for (const m of [...ws.roots, ...ws.messages]) {
-      if (m.threadTs === m.ts) roots.set(`${m.channel}/${m.ts}`, m);
+      if (m.threadTs === m.ts || m.huddle) roots.set(`${m.channel}/${m.ts}`, m);
     }
 
     const groups = new Map<string, SlackMessage[]>();
@@ -186,11 +230,13 @@ export function toObservations(batch: SlackBatch, fresh: Set<SlackMessage>): Obs
       const conv = convs.get(messages[0].channel)!;
       const thread = isReply(messages[0]) ? messages[0].threadTs! : undefined;
       const root = thread ? roots.get(key) : undefined;
+      const huddle = root?.huddle;
 
       const from = (m: SlackMessage) =>
         m.user === me && me
           ? "you"
           : (m.user && nameOf(m.user)) ?? m.botName ?? (m.user ? "someone" : "a bot");
+      const who = (id: string) => (id === me ? "you" : nameOf(id) ?? "someone");
       const lines = messages.map((m) => ({
         from: from(m),
         fromYou: !!me && m.user === me,
@@ -202,15 +248,19 @@ export function toObservations(batch: SlackBatch, fresh: Set<SlackMessage>): Obs
 
       const mentionsYou = !!me &&
         messages.some((m) => m.user !== me && (m.text ?? "").includes(`<@${me}`));
-      // Your thread: you started it, or replied in it before or now.
-      const yourThread = !!thread && !!me && (
-        root?.user === me || !!root?.replyUsers?.includes(me) ||
-        ws.messages.some((m) => m.user === me && m.threadTs === thread && m.channel === conv.id)
-      );
+      const youReplied = !!thread && !!me &&
+        ws.messages.some((m) => m.user === me && m.threadTs === thread && m.channel === conv.id);
+      // Typing in a huddle's chat counts as being in it, for when the cache lacks who joined.
+      const inHuddle = !!me && !!huddle && (huddle.participants.includes(me) || youReplied);
+      // Your thread: you started it, replied in it before or now, or were in its huddle.
+      const yourThread = !!thread && !!me &&
+        (root?.user === me || !!root?.replyUsers?.includes(me) || youReplied || inHuddle);
       const kind = conv.kind === "im"
         ? "direct"
         : mentionsYou
         ? "mention"
+        : huddle
+        ? "huddle"
         : yourThread && !last.fromYou
         ? "thread_reply"
         : conv.kind === "mpim"
@@ -230,7 +280,7 @@ export function toObservations(batch: SlackBatch, fresh: Set<SlackMessage>): Obs
       const more = lines.length > 1 ? ` (+${lines.length - 1} more)` : "";
       const said = truncate(last.text, 240);
       const place = conv.kind === "mpim" ? `Group DM (${conv.name})` : conv.name;
-      const where = thread ? `Thread in ${place}` : place;
+      const where = huddle ? `Huddle chat in ${place}` : thread ? `Thread in ${place}` : place;
       const summary = conv.kind === "im" && !thread
         ? (last.fromYou ? `You to ${conv.name}: ${said}${more}` : `${conv.name}: ${said}${more}`)
         : `${where}, ${last.from}: ${said}${more}`;
@@ -250,9 +300,15 @@ export function toObservations(batch: SlackBatch, fresh: Set<SlackMessage>): Obs
           ...(thread
             ? {
               thread: {
-                ...(root ? { from: from(root), at: tsToIso(root.ts) } : {}),
+                ...(root
+                  ? {
+                    from: huddle?.startedBy ? who(huddle.startedBy) : from(root),
+                    at: tsToIso(root.ts),
+                  }
+                  : {}),
                 ...(rootText ? { text: truncate(rootText, MAX_TEXT) } : {}),
                 yours: yourThread,
+                ...(huddle ? { huddle: huddleView(huddle, inHuddle, me, who) } : {}),
               },
             }
             : {}),
@@ -260,11 +316,9 @@ export function toObservations(batch: SlackBatch, fresh: Set<SlackMessage>): Obs
           lastFromYou: last.fromYou,
           mentionsYou,
           url: permalink(ws, messages.at(-1)!),
-          messages: lines.slice(-MESSAGES_PER_GROUP).map(({ from, at, text }) => ({
-            from,
-            at,
-            text: truncate(text, MAX_TEXT),
-          })),
+          messages: lines.slice(-(huddle ? MESSAGES_PER_HUDDLE : MESSAGES_PER_GROUP)).map((
+            { from, at, text },
+          ) => ({ from, at, text: truncate(text, MAX_TEXT) })),
         },
       });
     }

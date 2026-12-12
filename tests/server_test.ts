@@ -10,7 +10,7 @@ import { Scheduler } from "../daemon/scheduler.ts";
 import { AlreadyRunning, DaemonServer } from "../daemon/server.ts";
 import { Store } from "../daemon/store/store.ts";
 import { FakeBackend } from "../daemon/tide/fake.ts";
-import type { CurrentView, LineEntry, StatusView } from "../daemon/views.ts";
+import type { CurrentView, ItemContext, LineEntry, StatusView } from "../daemon/views.ts";
 import { obs } from "./helpers.ts";
 
 const silent: Logger = { debug() {}, info() {}, warn() {}, error() {} };
@@ -49,7 +49,10 @@ Deno.test("the app connects, works the line, and serves native calls back", asyn
   const app = await openApp();
   await app.store.insertObservations("github", [
     obs(),
-    obs({ sourceRef: "github:issue/acme/app#7" }),
+    obs({
+      sourceRef: "github:issue/acme/app#7",
+      payload: { url: "https://github.com/acme/app/issues/7" },
+    }),
   ], app.machine);
   await app.tide({ backend: new FakeBackend() });
 
@@ -69,6 +72,18 @@ Deno.test("the app connects, works the line, and serves native calls back", asyn
   const line = await client.call<{ floating: LineEntry[]; kept: LineEntry[] }>("line");
   assertEquals(line.floating.length, 2);
   assertEquals(typeof line.floating[0].visibility, "number");
+
+  // Looking into an item shows the observations behind it, with their links.
+  const contexts = await Promise.all(
+    line.floating.map((e) => client.call<ItemContext>("item.context", { id: e.id })),
+  );
+  assertEquals(contexts.map((c) => [c.evidence.length, c.evidenceCount]), [[1, 1], [1, 1]]);
+  assertEquals(contexts.map((c) => c.evidence[0].current), ["github", "github"]);
+  assertEquals(
+    contexts.map((c) => c.evidence[0].url ?? "none").sort(),
+    ["https://github.com/acme/app/issues/7", "none"],
+  );
+  await assertRejects(() => client.call("item.context", { id: "nope" }), Error, "no item");
 
   const kept = await client.call<{ status: string }>("act", {
     id: line.floating[0].id,

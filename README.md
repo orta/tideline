@@ -115,8 +115,8 @@ The daemon checks the token against GitHub straight away and shows which account
 Until GitHub is connected, the panel shows a **Set Up…** row. Settings is also in the gear menu
 (⌘,).
 
-The app lives in the menu bar. Click the waves icon or press **⌃⌥Space** from anywhere to open the
-panel:
+The app lives in the menu bar. Click the waves icon or press **⌃Space** from anywhere to open the
+panel (change the shortcut in Settings):
 
 - Type to filter the line. Press Return to add what you typed as a kept item.
 - Click an item to open it on GitHub. Hover to keep or dismiss it. Click a kept item's circle to

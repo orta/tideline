@@ -44,6 +44,62 @@ enum SlackDesktop {
   static var channelsFile: URL {
     Paths.home.appendingPathComponent("currents/slack/ext/channels.json")
   }
+
+  private static let teamsKey = "slackTeamsByHost"
+
+  /// Each workspace's host ("acme.slack.com") to its team id, noted whenever its cache is read, so a
+  /// link opens in Slack without reading the cache again.
+  static var teamsByHost: [String: String] {
+    get { UserDefaults.standard.dictionary(forKey: teamsKey) as? [String: String] ?? [:] }
+    set { UserDefaults.standard.set(newValue, forKey: teamsKey) }
+  }
+
+  static func remember(_ workspaces: some Sequence<SlackWorkspace>) {
+    let known = teamsByHost
+    var map = known
+    for ws in workspaces { for host in ws.hosts { map[host] = ws.id } }
+    if map != known { teamsByHost = map }
+  }
+
+  /// Slack Desktop's own link for a message permalink, so it opens in the app rather than in a
+  /// browser tab that then offers to open the app:
+  /// https://acme.slack.com/archives/C123/p1700000000000100?thread_ts=1699999999.000200 becomes
+  /// slack://channel?team=T1&id=C123&message=1700000000.000100&thread_ts=1699999999.000200.
+  /// Slack documents `team` and `id`; given a `message` it doesn't know, it still opens the
+  /// conversation. Nil when Slack isn't installed, the link isn't to a conversation, or its
+  /// workspace is one Tideline hasn't read.
+  static func appLink(for url: URL, teams: [String: String]? = nil) -> URL? {
+    guard url.scheme == "https", let host = url.host?.lowercased(),
+      host == "app.slack.com" || host.hasSuffix(".slack.com")
+    else { return nil }
+    let parts = url.pathComponents.filter { $0 != "/" }
+    guard let at = parts.firstIndex(of: "archives"), at + 1 < parts.count else { return nil }
+    // app.slack.com/client/T1/… names its team; a workspace's own host doesn't.
+    let team = parts.count > 1 && parts[0] == "client" ? parts[1] : (teams ?? teamsByHost)[host]
+    let channel = parts[at + 1]
+    guard let team, matches(team, "^[TE][A-Z0-9]+$"), matches(channel, "^[CDG][A-Z0-9]+$")
+    else { return nil }
+
+    var query = [URLQueryItem(name: "team", value: team), URLQueryItem(name: "id", value: channel)]
+    if at + 2 < parts.count, matches(parts[at + 2], "^p[0-9]{7,}$") {
+      let digits = parts[at + 2].dropFirst()
+      query.append(URLQueryItem(name: "message", value: "\(digits.dropLast(6)).\(digits.suffix(6))"))
+      let thread = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+        .first { $0.name == "thread_ts" }?.value
+      if let thread, matches(thread, "^[0-9]+\\.[0-9]+$") {
+        query.append(URLQueryItem(name: "thread_ts", value: thread))
+      }
+    }
+    var link = URLComponents()
+    link.scheme = "slack"
+    link.host = "channel"
+    link.queryItems = query
+    return link.url
+  }
+
+  private static func matches(_ s: String, _ pattern: String) -> Bool {
+    s.range(of: pattern, options: .regularExpression) != nil
+  }
 }
 
 /// One conversation, as Settings lists it and as channels.json entries are matched against.
@@ -88,6 +144,17 @@ struct SlackConversation: Identifiable, Hashable, Sendable {
   }
 }
 
+/// A huddle (a Slack call). Slack posts a message when one starts, and the huddle's chat goes in
+/// that message's thread; its `room` says who joined.
+struct SlackHuddle: Sendable {
+  /// Everyone who joined at some point, as member ids.
+  let participants: [String]
+  let startedBy: String?
+  /// Unix time; nil while it's still going.
+  let end: Double?
+  let ended: Bool
+}
+
 struct SlackMessage: Sendable {
   let channel: String
   let ts: String
@@ -100,6 +167,8 @@ struct SlackMessage: Sendable {
   let replyCount: Int?
   let replyUsers: [String]
   let hidden: Bool
+  /// On a huddle's root message.
+  let huddle: SlackHuddle?
 
   var time: Double { Double(ts) ?? 0 }
   var isReply: Bool { threadTs != nil && threadTs != ts }
@@ -122,6 +191,14 @@ struct SlackWorkspace: Identifiable, Sendable {
   let file: String
 
   var selfName: String? { selfId.flatMap { people[$0] } }
+
+  /// Hosts its links use: "acme.slack.com", and an Enterprise Grid org's own when it has one.
+  var hosts: Set<String> {
+    var out = Set<String>()
+    if let url, let host = URL(string: url)?.host?.lowercased() { out.insert(host) }
+    if let domain, !domain.isEmpty { out.insert("\(domain.lowercased()).slack.com") }
+    return out
+  }
 
   /// The conversation a channels.json entry names: by id, else by name.
   func find(id: String?, name: String?) -> SlackConversation? {
@@ -209,6 +286,8 @@ final class SlackReader: @unchecked Sendable {
           "conversationsWithMessages": ws.conversations.filter { $0.cachedMessages > 0 }.count,
           "messages": ws.messages.count,
           "threadReplies": ws.messages.filter(\.isReply).count,
+          "huddles": ws.messages.filter { $0.huddle != nil }.count,
+          "huddlesWithParticipants": ws.messages.filter { !($0.huddle?.participants.isEmpty ?? true) }.count,
           "oldestMessageDays": ws.messages.first.map { Int((Date().timeIntervalSince1970 - $0.time) / 86_400) } ?? -1,
           "talkedInLast7Days": ws.conversations.filter { ($0.lastYours ?? 0) >= week }.count,
           "selfFound": ws.selfId != nil && ws.selfName != nil,
@@ -222,10 +301,18 @@ final class SlackReader: @unchecked Sendable {
         let top = try? ChromiumValue.topLevel(bytes, keys: ["messages", "channels"])
       {
         var messageKeys: [String: Int] = [:]
+        var subtypes: [String: Int] = [:]
+        var roomKeys = Set<String>()
         for case let byTs as [String: Any] in (top["messages"] as? [String: Any] ?? [:]).values {
-          for case let m as [String: Any] in byTs.values { for k in m.keys { messageKeys[k, default: 0] += 1 } }
+          for case let m as [String: Any] in byTs.values {
+            for k in m.keys { messageKeys[k, default: 0] += 1 }
+            if let t = Self.string(m["subtype"]) { subtypes[t, default: 0] += 1 }
+            if let room = m["room"] as? [String: Any] { roomKeys.formUnion(room.keys) }
+          }
         }
         out["message.keys"] = messageKeys.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }
+        out["message.subtypes"] = subtypes.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }
+        out["room.keys"] = roomKeys.sorted()
         var channelKeys = Set<String>()
         for case let c as [String: Any] in (top["channels"] as? [String: Any] ?? [:]).values {
           channelKeys.formUnion(c.keys)
@@ -279,6 +366,10 @@ final class SlackReader: @unchecked Sendable {
       if let u = m.user { ids.insert(u) }
       ids.formUnion(m.replyUsers)
       ids.formUnion(Self.mentions(m.text))
+      if let h = m.huddle {
+        ids.formUnion(h.participants)
+        if let u = h.startedBy { ids.insert(u) }
+      }
     }
     let conversations = ws.conversations.filter { priority[$0.id] != nil }
     for c in conversations { if let u = c.user { ids.insert(u) } }
@@ -312,6 +403,13 @@ final class SlackReader: @unchecked Sendable {
     if let v = m.subtype { o["subtype"] = v }
     if let v = m.replyCount { o["replyCount"] = v }
     if !m.replyUsers.isEmpty { o["replyUsers"] = m.replyUsers }
+    if let h = m.huddle {
+      // Who and when only: not the room's media server, links or invite state.
+      var huddle: [String: Any] = ["participants": h.participants, "ended": h.ended]
+      if let v = h.startedBy { huddle["startedBy"] = v }
+      if let v = h.end { huddle["end"] = v }
+      o["huddle"] = huddle
+    }
     return o
   }
 
@@ -384,6 +482,7 @@ final class SlackReader: @unchecked Sendable {
         if decoded[team] == nil { NSLog("Tideline: couldn't read Slack's cache for a workspace: \(error)") }
       }
     }
+    SlackDesktop.remember(decoded.values)
     // Only what was asked for stays in memory.
     if let teams { decoded = decoded.filter { teams.contains($0.key) } }
     return decoded.values
@@ -459,7 +558,8 @@ final class SlackReader: @unchecked Sendable {
           files: (m["files"] as? [Any])?.count ?? 0,
           replyCount: int(m["reply_count"]),
           replyUsers: (m["reply_users"] as? [Any] ?? []).compactMap { $0 as? String },
-          hidden: bool(m["hidden"]))
+          hidden: bool(m["hidden"]),
+          huddle: huddle(m))
         guard message.time > 0 else { continue }
         messages.append(message)
         newest[channel] = max(newest[channel] ?? 0, message.time)
@@ -515,6 +615,23 @@ final class SlackReader: @unchecked Sendable {
       id: teamId, name: string(team["name"]) ?? teamId, domain: string(team["domain"]),
       url: string(team["url"]), selfId: me, people: people, conversations: conversations,
       messages: messages, file: file)
+  }
+
+  /// The huddle a message starts: a `huddle_thread` message, or any with a `room`. Its room may be
+  /// missing from the cache; then nobody is known to have joined.
+  static func huddle(_ m: [String: Any]) -> SlackHuddle? {
+    let room = m["room"] as? [String: Any]
+    guard string(m["subtype"]) == "huddle_thread" || room != nil else { return nil }
+    var participants: [String] = []
+    for key in ["participant_history", "participants"] {
+      for case let id as String in room?[key] as? [Any] ?? [] where !participants.contains(id) {
+        participants.append(id)
+      }
+    }
+    let end = int(room?["date_end"]).map(Double.init) ?? 0
+    return SlackHuddle(
+      participants: participants, startedBy: string(room?["created_by"]),
+      end: end > 0 ? end : nil, ended: bool(room?["has_ended"]) || end > 0)
   }
 
   /// "mpdm-sam--priya--orta-1" → ["sam", "priya", "orta"]

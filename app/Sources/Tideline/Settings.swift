@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 /// The Settings window: connect sources, see how the tide runs, and app preferences.
@@ -51,6 +52,33 @@ struct SettingsView: View {
         }
       }
       Section("General") {
+        LabeledContent("Keyboard shortcut") {
+          HStack(spacing: 8) {
+            if model.shortcut != .standard {
+              Button("Reset") { model.setShortcut(.standard) }
+                .help("Use \(Shortcut.standard.display)")
+            }
+            ShortcutRecorder(model: model)
+          }
+        }
+        .help("Opens the panel from any app")
+        if let problem = shortcutProblem {
+          VStack(alignment: .leading, spacing: 6) {
+            Label(problem, systemImage: "exclamationmark.triangle.fill")
+              .font(.callout)
+              .foregroundStyle(.orange)
+              .fixedSize(horizontal: false, vertical: true)
+            if model.shortcut?.takenBySystem == true {
+              Button("Open Keyboard Settings…") {
+                if let url = URL(
+                  string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
+                {
+                  NSWorkspace.shared.open(url)
+                }
+              }
+            }
+          }
+        }
         Toggle(
           "Open at Login",
           isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
@@ -64,6 +92,83 @@ struct SettingsView: View {
     }
     .formStyle(.grouped)
     .frame(width: 520, height: 560)
+  }
+
+  /// Why the shortcut won't open the panel, if it won't. Checked on every render, so turning the
+  /// system's shortcut off clears it.
+  private var shortcutProblem: String? {
+    guard let shortcut = model.shortcut else { return nil }
+    if shortcut.takenBySystem {
+      return "macOS uses \(shortcut.display) for one of its own shortcuts, so Tideline won't see "
+        + "it. Turn that off in Keyboard Settings → Keyboard Shortcuts, or choose another."
+    }
+    if model.shortcutFailed { return "Another app is using \(shortcut.display). Choose another." }
+    return nil
+  }
+}
+
+/// Click, then press the new shortcut. Esc cancels; Delete turns the shortcut off.
+struct ShortcutRecorder: View {
+  @ObservedObject var model: AppModel
+  @State private var recording = false
+  @State private var monitor: Any?
+
+  var body: some View {
+    Button {
+      recording ? cancel() : record()
+    } label: {
+      Text(recording ? "Type Shortcut…" : model.shortcut?.display ?? "None")
+        .frame(minWidth: 100)
+    }
+    .help(recording ? "Esc cancels. Delete turns the shortcut off." : "Click to change")
+    // Don't leave the shortcut unregistered if the user wanders off mid-recording.
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) {
+      _ in cancel()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
+      cancel()
+    }
+    .onDisappear { cancel() }
+  }
+
+  private func record() {
+    recording = true
+    model.registerShortcut(paused: true)
+    monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+      handle(event)
+      return nil
+    }
+  }
+
+  private func handle(_ event: NSEvent) {
+    let bare = event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+    let code = Int(event.keyCode)
+    if bare, code == kVK_Escape {
+      cancel()
+    } else if bare, code == kVK_Delete || code == kVK_ForwardDelete {
+      save(nil)
+    } else if let shortcut = Shortcut(event: event) {
+      save(shortcut)
+    } else {
+      NSSound.beep()
+    }
+  }
+
+  private func cancel() {
+    guard recording else { return }
+    stopRecording()
+    model.registerShortcut()
+  }
+
+  private func save(_ shortcut: Shortcut?) {
+    stopRecording()
+    model.setShortcut(shortcut)
+  }
+
+  private func stopRecording() {
+    if let monitor { NSEvent.removeMonitor(monitor) }
+    monitor = nil
+    recording = false
   }
 }
 

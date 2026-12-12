@@ -4,7 +4,8 @@
 import type { Item, Store } from "./store/store.ts";
 import { clamp, hoursBetween } from "./util.ts";
 
-/** Floating items below this visibility wash out. */
+/** Floating items below this visibility wash out. The app's wash-out estimate (WashOut in
+ * app/Sources/Tideline/Scour.swift) repeats this and the half-life below; change them together. */
 export const WASH_OUT_BELOW = 0.05;
 const DISMISS_WINDOW_DAYS = 30;
 

@@ -152,6 +152,65 @@ Deno.test("Slack: only fresh messages count, a thread root older than the batch 
   ]);
 });
 
+Deno.test("Slack: a huddle's chat says who was in the huddle, and keeps every line", () => {
+  n = 0;
+  const iso = (secs: number) => new Date(secs * 1000).toISOString();
+  // A huddle the user was in. Its root has no thread_ts in the cache: the huddle makes it a root.
+  const ours = msg({
+    user: "USLACKBOT",
+    subtype: "huddle_thread",
+    text: "A huddle started",
+    huddle: { participants: [SAM, ME, PRIYA], startedBy: SAM, end: T0 + 3600, ended: true },
+  });
+  const oursChat = [
+    msg({ threadTs: ours.ts, text: "update the runbook" }),
+    msg({ threadTs: ours.ts, user: ME, text: "send Priya the deck" }),
+  ];
+  // One the user wasn't in, still going, whose root is older than the batch.
+  const theirs = msg({
+    subtype: "huddle_thread",
+    text: "",
+    huddle: { participants: [SAM, PRIYA], ended: false },
+  });
+  theirs.threadTs = theirs.ts;
+  const theirsChat = Array.from(
+    { length: 14 },
+    (_, i) => msg({ threadTs: theirs.ts, user: PRIYA, text: `TODO ${i}` }),
+  );
+  // A DM huddle whose room isn't cached: typing in its chat counts as being in it.
+  const dm = msg({
+    channel: "DSAM",
+    subtype: "huddle_thread",
+    text: "",
+    huddle: { participants: [], ended: false },
+  });
+  const dmChat = msg({ channel: "DSAM", threadTs: dm.ts, user: ME, text: "I'll book the room" });
+
+  const b = batch([ours, ...oursChat, ...theirsChat, dm, dmChat], { roots: [theirs] });
+  const obs = toObservations(b, all(b));
+  assertEquals(obs.map((o) => [o.sourceRef, o.kind]), [
+    [`slack:TACME/CENG/${ours.ts}`, "huddle"],
+    [`slack:TACME/CENG/${theirs.ts}`, "huddle"],
+    [`slack:TACME/DSAM/${dm.ts}`, "direct"],
+  ]);
+  assertEquals(JSON.stringify(obs).includes("A huddle started"), false);
+
+  type P = { thread: Record<string, unknown>; lastFromYou: boolean; messages: unknown[] };
+  const [a, t, d] = obs.map((o) => o.payload as P);
+  assertEquals(obs[0].summary, "Huddle chat in #eng, you: send Priya the deck (+1 more)");
+  assertEquals(a.thread, {
+    from: "Sam Jones",
+    at: iso(Number(ours.ts.split(".")[0])),
+    yours: true,
+    huddle: { youWereIn: true, with: ["Sam Jones", "Priya"], endedAt: iso(T0 + 3600) },
+  });
+  assertEquals(a.lastFromYou, true);
+  assertEquals(t.thread.yours, false);
+  assertEquals(t.thread.huddle, { youWereIn: false, with: ["Sam Jones", "Priya"], ongoing: true });
+  assertEquals(t.messages.length, 14);
+  assertEquals(d.thread.huddle, { youWereIn: true, with: [], ongoing: true });
+});
+
 Deno.test("Slack channels file: strings or objects, malformed entries skipped", () => {
   assertEquals(
     toWant({

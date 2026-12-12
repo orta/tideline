@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -7,7 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var statusItem: NSStatusItem!
   private var panel: PanelController!
   private var settings: SettingsController!
-  private var hotKey: HotKey?
+  private var scour: ScourController!
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -21,17 +20,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     NSApp.mainMenu = MainMenu.make(target: self)
     panel = PanelController(model: model)
     settings = SettingsController(model: model)
+    scour = ScourController(model: model)
     model.closePanel = { [weak self] in self?.panel.hide() }
+    model.openScour = { [weak self] in
+      self?.panel.hide()
+      self?.scour.show()
+    }
     model.openSettings = { [weak self] in
       self?.panel.hide()
       self?.settings.show()
     }
 
-    // ⌃⌥Space opens the panel from anywhere.
-    hotKey = HotKey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | optionKey)) {
-      [weak self] in
-      MainActor.assumeIsolated { self?.panel.toggle(from: nil) }
-    }
+    // The shortcut (⌃Space unless changed in Settings) opens the panel from anywhere.
+    model.togglePanel = { [weak self] in self?.panel.toggle(from: nil) }
+    model.registerShortcut()
 
     Notifications.setUp()
     model.start()

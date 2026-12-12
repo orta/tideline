@@ -484,6 +484,53 @@ export class Store {
     ).map((r) => r.current_id as string);
   }
 
+  /** An item's evidence, oldest first, with when each piece was linked to it. */
+  itemEvidence(itemId: string): { observation: StoredObservation; addedAt: string }[] {
+    return this.all(
+      `SELECT o.*, e.added_at AS linked_at FROM observations o
+       JOIN item_evidence e ON e.observation_id = o.id
+       WHERE e.item_id = ? ORDER BY o.occurred_at ASC, o.id ASC`,
+      itemId,
+    ).map((r) => ({ observation: toObservation(r), addedAt: r.linked_at as string }));
+  }
+
+  /** The tide that first surfaced an item; null for items the user added. */
+  itemOrigin(
+    itemId: string,
+  ): { at: string; observationCount: number; backend: string; model: string | null } | null {
+    const r = this.get(
+      `SELECT t.started_at, t.observation_count, t.backend, t.model FROM items i
+       JOIN tides t ON t.id = i.created_by_tide WHERE i.id = ?`,
+      itemId,
+    );
+    return r
+      ? {
+        at: r.started_at as string,
+        observationCount: Number(r.observation_count),
+        backend: r.backend as string,
+        model: r.model as string | null,
+      }
+      : null;
+  }
+
+  /** Items a tide folded into this one, oldest first. */
+  mergedInto(itemId: string): { title: string; at: string }[] {
+    return this.all(
+      `SELECT title, COALESCE(closed_at, updated_at) AS at FROM items
+       WHERE merged_into = ? ORDER BY at ASC`,
+      itemId,
+    ).map((r) => ({ title: r.title as string, at: r.at as string }));
+  }
+
+  /** The user's decisions on an item, oldest first. */
+  itemActions(itemId: string): { kind: ActionKind; at: string }[] {
+    return this.all(
+      "SELECT kind, at FROM actions WHERE item_id = ? ORDER BY at ASC, id ASC",
+      itemId,
+    )
+      .map((r) => ({ kind: r.kind as ActionKind, at: r.at as string }));
+  }
+
   evidenceCount(itemId: string): number {
     return Number(
       this.get("SELECT COUNT(*) AS n FROM item_evidence WHERE item_id = ?", itemId)!.n,

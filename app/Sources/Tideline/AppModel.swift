@@ -21,6 +21,10 @@ final class AppModel: ObservableObject {
   @Published var notice: String?
   @Published var focusRequest = 0
   @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
+  /// The shortcut that opens the panel from any app; nil when turned off in Settings.
+  @Published private(set) var shortcut = Shortcut.saved
+  /// Whether registering it failed, which means another app holds it.
+  @Published private(set) var shortcutFailed = false
   /// Per secret ("github/token"): a check in progress, or why the last one failed.
   @Published var secretStates: [String: SecretState] = [:]
   /// Where the GitHub CLI is, once looked for; nil while unknown or missing.
@@ -64,6 +68,11 @@ final class AppModel: ObservableObject {
   let supervisor = Supervisor()
   var closePanel: () -> Void = {}
   var openSettings: () -> Void = {}
+  /// Takes over the screen to scour the tides: the line as a cloud above the windows, afloat.
+  var openScour: () -> Void = {}
+  /// What the shortcut does: show the panel, or hide it if it's showing.
+  var togglePanel: () -> Void = {}
+  private var hotKey: HotKey?
   private var conn: RPCConnection?
   private var retry: Task<Void, Never>?
 
@@ -403,14 +412,19 @@ final class AppModel: ObservableObject {
     }
   }
 
+  /// Where an item came from, for looking into it while scouring.
+  func context(for item: LineItem) async throws -> ItemContext {
+    guard let conn else { throw RPCError("Not connected to the daemon yet.") }
+    return try await conn.call("item.context", ["id": item.id], as: ItemContext.self)
+  }
+
   func tideNow() {
     guard let conn else { return }
     Task { _ = try? await conn.call("tideNow") }
   }
 
   func open(_ item: LineItem) {
-    guard let s = item.url, let url = URL(string: s), url.scheme == "https" else { return }
-    NSWorkspace.shared.open(url)
+    guard let url = item.url, ItemLink.open(url) else { return }
     closePanel()
   }
 
@@ -426,6 +440,25 @@ final class AppModel: ObservableObject {
       notice = "Couldn't change Open at Login: \(error.localizedDescription)"
     }
     launchAtLogin = SMAppService.mainApp.status == .enabled
+  }
+
+  /// Saves a new shortcut (nil turns it off) and starts listening for it.
+  func setShortcut(_ new: Shortcut?) {
+    Shortcut.saved = new
+    shortcut = new
+    registerShortcut()
+  }
+
+  /// Registers the shortcut in place of the last one. While Settings records a new one it's
+  /// `paused`, so pressing the current shortcut there records it instead of opening the panel.
+  func registerShortcut(paused: Bool = false) {
+    hotKey = nil
+    shortcutFailed = false
+    guard let shortcut, !paused else { return }
+    hotKey = HotKey(shortcut) { [weak self] in
+      MainActor.assumeIsolated { self?.togglePanel() }
+    }
+    shortcutFailed = hotKey == nil
   }
 
   // MARK: - What the panel shows

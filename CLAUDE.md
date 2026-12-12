@@ -80,6 +80,14 @@ no source is connected. After that, the rest are optional and wait in Settings.
   their channel, so replies loaded late still count.
 - Settings' "Select Channels I've Talked In This Week" chooses every conversation where the cache
   holds a message from the user in the last 7 days.
+- A huddle's chat is the thread under its `huddle_thread` message. The app passes who joined (from
+  its `room`), and the current marks those observations `huddle` with `payload.thread.huddle`.
+  Typing in the chat counts as being in the huddle, for when the cache lacks the room. The HINT
+  treats one-off lines there as likely to-dos, one item each, when the user was in the huddle.
+- Links open in Slack Desktop, not a browser: `ItemLink.swift` turns a permalink into
+  `slack://channel?team=…&id=…&message=…`. The team comes from the link's host, noted
+  (`slackTeamsByHost`) whenever the cache is read. With no Slack or an unknown host, the https link
+  opens as before. Item URLs themselves stay https, for the CLI and Linux.
 
 **Email** (`currents/jmap`):
 
@@ -131,7 +139,7 @@ Tideline.app (Swift, signed; macOS only)
   ├─ Menu bar + input panel (SwiftUI)
   ├─ NativeBridge: JSON-RPC over a Unix socket (two-way)
   │    app serves: ax.readWindow · calendar.events · contacts.lookup · audio.capture/transcribe · keychain · notify
-  │    daemon serves: hello · line · status · act · submit · secrets.set · tideNow  and pushes items.changed
+  │    daemon serves: hello · line · item.context · status · act · submit · secrets.set · tideNow  and pushes items.changed
   └─ Supervises the daemon (restarts it on crash); Open at Login via SMAppService
 
 daemon (Deno; same code on macOS and Linux)
@@ -165,13 +173,44 @@ the socket. The daemon notices those commits by polling `PRAGMA data_version` an
 
 **The app** (`app/`, SwiftPM, macOS 14+; `app/build.sh` builds the bundle):
 
-- AppKit menu bar item, plus a non-activating `NSPanel` hosting SwiftUI; the ⌃⌥Space hotkey goes
-  through Carbon `RegisterEventHotKey`.
+- AppKit menu bar item, plus a non-activating `NSPanel` hosting SwiftUI. The global shortcut (⌃Space
+  unless changed in Settings) goes through Carbon `RegisterEventHotKey`; Settings warns when macOS
+  has the same shortcut turned on for itself (`CopySymbolicHotKeys`).
 - It runs `deno run -A --frozen --config <bundle>/deno.json daemon/cli.ts daemon` with the bundled
   `deno` (the login shell's for `swift run`), and `PATH` from the login shell so `claude` is found.
 - `daemon` exits with code 3 if another daemon owns the socket; the app then connects to that one
   instead.
 - The Swift structs in `Models.swift` mirror `daemon/views.ts` by hand until codegen exists.
+- **Scour the tides** (`Scour.swift`, `ScourView.swift`, `WindowCapture.swift`): a full-screen
+  takeover, like Time Machine, opened from the panel's binoculars.
+  - The frontmost windows slide into a sea at the bottom and bob there. Clicking one closes the
+    overlay and brings that window back.
+  - The line hangs above as a cloud: pan by dragging or with two fingers, pinch to zoom, search, and
+    narrow by source or person. Picking an item shows where it came from (`item.context`), oldest
+    first: each piece of evidence with the messages behind it (where, who, what), the tide that
+    surfaced it and its notes, merges, and the user's decisions. Keep, Dismiss and Open sit below.
+  - The windows are pictured with ScreenCaptureKit when Screen Recording is allowed; without it they
+    float as app icons. The overlay never asks on its own, because the system prompt would sit under
+    it. The pictures stay in memory for that one overlay: never on disk, never sent to the daemon.
+  - The wash-out estimate on the card mirrors `daemon/fade.ts`; change them together.
+  - Check its layout with
+    `Tideline --snapshot-scour out.png [--select] [--search sam] [--progress 0.4]`.
+- **Keeping scouring smooth** (it runs at the display's 120 Hz; keep it there):
+  - The overlay goes up at once and the tide starts coming in while the windows are pictured. The
+    water comes in first and the windows set off once it's nearly up. ScreenCaptureKit takes
+    captures one at a time, about 35 ms each whatever their size, so the cap of 12 windows bounds
+    that wait.
+  - Meanwhile the cloud is laid out off the main thread, then drawn while all but invisible, along
+    with the sky and search bar, so their first draw doesn't land mid-flight. The tide rises the
+    rest of the way 0.1 s after the windows arrive, so the frame that uploads their pictures is one
+    where nothing moves.
+  - Everything that changes every frame (waves, windows) sits in one `drawingGroup()`, drawn by
+    Metal. Left to Core Graphics, repainting the waves' gradients took most of each frame. Hover and
+    click targets for the windows sit outside it.
+  - Measure with `Tideline --scour-check [--items 60] [--seconds 3] [--repeat 2]`: it covers the
+    screen with sample items (no daemon), closes itself, and reports capture time and frame pacing
+    per phase. Measure release builds (`swift build -c release`); debug Swift is several times
+    slower.
 
 **Why this split:** macOS ties permissions (Accessibility, Screen Recording, Calendar, Contacts,
 Microphone) to the signed app bundle, so all macOS native work happens in Swift and is offered over

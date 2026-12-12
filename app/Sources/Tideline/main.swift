@@ -70,6 +70,30 @@ MainActor.assumeIsolated {
     done.wait()
     exit(0)
   }
+  // Tideline --scour-check [--items 60] [--seconds 3] [--delay 0]: scours the tides over the real windows
+  // with sample items (no daemon), then prints how long capture took and how evenly frames came.
+  // It covers the screen while it runs, and closes itself.
+  if args.contains("--scour-check") {
+    func number(_ flag: String) -> Double? {
+      args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil }
+    }
+    app.setActivationPolicy(.accessory)
+    ScourCheck.run(
+      items: Int(number("--items") ?? 60), seconds: number("--seconds") ?? 3,
+      delay: number("--delay") ?? 0, repeats: Int(number("--repeat") ?? 1))
+    app.run()
+  }
+  //   Tideline --snapshot-scour out.png [--select] [--search <text>] [--no-capture] [--progress 0.4]
+  if let i = args.firstIndex(of: "--snapshot-scour"), i + 1 < args.count {
+    let search = args.firstIndex(of: "--search").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+    Snapshot.renderScour(
+      to: args[i + 1], select: args.contains("--select"), query: search,
+      noCapture: args.contains("--no-capture"),
+      progress: args.firstIndex(of: "--progress").flatMap {
+        $0 + 1 < args.count ? Double(args[$0 + 1]) : nil
+      } ?? 1)
+    exit(0)
+  }
   if let i = args.firstIndex(of: "--snapshot-settings"), i + 1 < args.count {
     Snapshot.renderSettings(
       to: args[i + 1], dark: args.contains("--dark"), connected: args.contains("--connected"),

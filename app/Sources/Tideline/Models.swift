@@ -26,6 +26,59 @@ struct LineResponse: Codable {
   let kept: [LineItem]
 }
 
+/// One observation behind an item.
+struct EvidenceEntry: Codable, Identifiable, Hashable {
+  let id: String
+  let current: String
+  let kind: String
+  let summary: String
+  let occurredAt: String
+  let url: String?
+  /// The conversation, chat, thread, email or repository it happened in.
+  let place: String?
+  /// The last few messages, oldest first; a thread's first message leads. Empty or missing: the
+  /// summary is all there is.
+  let messages: [EvidenceMessage]?
+  /// New messages that `messages` leaves out.
+  let more: Int?
+  /// When a tide linked it to the item.
+  let addedAt: String?
+}
+
+struct EvidenceMessage: Codable, Hashable {
+  let from: String
+  let at: String?
+  let text: String
+}
+
+/// Something that happened to an item besides evidence arriving: merged, keep, dismiss, done, reopen.
+struct ItemEvent: Codable, Hashable {
+  let kind: String
+  let at: String
+  let title: String?
+}
+
+/// The tide that surfaced an item.
+struct ItemOrigin: Codable, Hashable {
+  let at: String
+  let observationCount: Int
+  let backend: String
+  let model: String?
+}
+
+/// The answer to item.context: where an item came from. The fields after evidenceCount are
+/// missing from older daemons.
+struct ItemContext: Codable, Hashable {
+  let id: String
+  let notes: String?
+  /// Oldest first: where it started, then the newest.
+  let evidence: [EvidenceEntry]
+  let evidenceCount: Int
+  let createdAt: String?
+  let origin: ItemOrigin?
+  let events: [ItemEvent]?
+}
+
 struct TideSummary: Codable {
   let startedAt: String
   let status: String

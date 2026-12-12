@@ -9,7 +9,7 @@ import type { Scheduler } from "./scheduler.ts";
 import type { ActionKind } from "./store/store.ts";
 import { clean, errorMessage, truncate } from "./util.ts";
 import { VERSION } from "./version.ts";
-import { lineEntry, lineView, statusView } from "./views.ts";
+import { itemContext, lineEntry, lineView, statusView } from "./views.ts";
 
 /** Exit code for `tideline daemon` when another daemon already owns the socket. */
 export const ALREADY_RUNNING_EXIT = 3;
@@ -115,6 +115,15 @@ export class DaemonServer {
     });
     rpc.handle("line", () => lineView(app.store));
     rpc.handle("status", () => statusView(app, VERSION));
+    // Read-only: what an item came from, for the app's look into it while scouring the tides.
+    rpc.handle("item.context", (params) => {
+      const { id, limit } = (params ?? {}) as { id?: unknown; limit?: unknown };
+      const ctx = typeof id === "string"
+        ? itemContext(app.store, id, typeof limit === "number" ? Math.min(limit, 50) : 8)
+        : null;
+      if (!ctx) throw new Error(`no item ${id}`);
+      return ctx;
+    });
     rpc.handle("act", (params) => {
       const { id, kind } = (params ?? {}) as { id?: string; kind?: ActionKind };
       if (!kind || !ACTIONS.includes(kind)) throw new Error(`unknown action ${kind}`);

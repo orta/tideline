@@ -4,7 +4,8 @@
 import type { Tideline } from "./app.ts";
 import { theLine } from "./fade.ts";
 import type { Item, Store } from "./store/store.ts";
-import { clean } from "./util.ts";
+import { redactCode } from "../sdk/text.ts";
+import { clean, truncate } from "./util.ts";
 
 export interface LineEntry {
   id: string;
@@ -63,13 +64,148 @@ export interface CurrentView {
   }[];
 }
 
+/** A message inside a piece of evidence: what someone said, where the current kept it. */
+export interface EvidenceMessage {
+  from: string;
+  at: string | null;
+  text: string;
+}
+
+/** One observation behind an item, as the app shows it when you look into the item. */
+export interface EvidenceEntry {
+  id: string;
+  current: string;
+  kind: string;
+  summary: string;
+  occurredAt: string;
+  url: string | null;
+  /** The conversation, chat, thread, email or repository it happened in, when the current says. */
+  place: string | null;
+  /** The last few messages, oldest first; a thread's first message leads. Empty when the current
+   * keeps none, and then the summary is all there is. */
+  messages: EvidenceMessage[];
+  /** New messages in the observation that `messages` leaves out. */
+  more: number;
+  /** When a tide linked it to the item. */
+  addedAt: string;
+}
+
+/** Something that happened to an item besides evidence arriving. */
+export interface ItemEvent {
+  kind: "merged" | "keep" | "dismiss" | "done" | "reopen";
+  at: string;
+  /** For merged: the item folded in. */
+  title: string | null;
+}
+
+/** Where an item came from: the tide that surfaced it, its evidence, and what happened since. */
+export interface ItemContext {
+  id: string;
+  notes: string | null;
+  createdAt: string;
+  /** The tide that surfaced it; null when the user added it. */
+  origin: { at: string; observationCount: number; backend: string; model: string | null } | null;
+  /** Oldest first, at most the limit asked for: the first piece, then the newest. */
+  evidence: EvidenceEntry[];
+  /** How much evidence there is in all. */
+  evidenceCount: number;
+  /** Merges and the user's decisions, oldest first. */
+  events: ItemEvent[];
+}
+
+function httpsUrl(payload: unknown): string | null {
+  const url = (payload as { url?: unknown } | null)?.url;
+  return typeof url === "string" && url.startsWith("https://") ? url : null;
+}
+
 /** The newest evidence link for an item, for opening it in a browser. */
 export function itemUrl(store: Store, itemId: string): string | null {
   for (const o of store.observationsForItem(itemId)) {
-    const url = (o.payload as { url?: unknown } | null)?.url;
-    if (typeof url === "string" && url.startsWith("https://")) return url;
+    const url = httpsUrl(o.payload);
+    if (url) return url;
   }
   return null;
+}
+
+export function itemContext(store: Store, itemId: string, limit = 8): ItemContext | null {
+  const item = store.getItem(itemId);
+  if (!item) return null;
+  const all = store.itemEvidence(itemId);
+  const n = Math.max(0, limit);
+  // Where it started, then the newest.
+  const shown = all.length <= n ? all : n === 0 ? [] : [all[0], ...all.slice(all.length - (n - 1))];
+  const events: ItemEvent[] = [
+    ...store.mergedInto(itemId).map((m) => ({
+      kind: "merged" as const,
+      at: m.at,
+      title: truncate(clean(m.title), 140),
+    })),
+    ...store.itemActions(itemId).map((a) => ({ kind: a.kind, at: a.at, title: null })),
+  ].sort((a, b) => a.at.localeCompare(b.at));
+  return {
+    id: item.id,
+    notes: item.notes ? clean(item.notes) : null,
+    createdAt: item.createdAt,
+    origin: store.itemOrigin(itemId),
+    evidence: shown.map(({ observation: o, addedAt }) => ({
+      id: o.id,
+      current: o.currentId,
+      kind: o.kind,
+      summary: truncate(clean(redactCode(o.summary)), 400),
+      occurredAt: o.occurredAt,
+      url: httpsUrl(o.payload),
+      ...said(o.payload, o.sourceRef),
+      addedAt,
+    })),
+    evidenceCount: all.length,
+    events,
+  };
+}
+
+const MESSAGES_SHOWN = 3;
+
+/** Where an observation happened and what was said, from the payload shapes the first-party
+ * currents write (Slack, Signal and email keep messages; GitHub keeps the latest comment). Anything
+ * else falls back to the summary. */
+function said(
+  payload: unknown,
+  sourceRef: string,
+): { place: string | null; messages: EvidenceMessage[]; more: number } {
+  const p = (payload ?? {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" && v.trim() ? clean(v) : null);
+  const text = (v: unknown) => (typeof v === "string" ? truncate(clean(redactCode(v)), 280) : "");
+  const message = (m: unknown): EvidenceMessage | null => {
+    const r = (m ?? {}) as Record<string, unknown>;
+    const body = text(r.text ?? r.body);
+    if (!body) return null;
+    return {
+      from: truncate(str(r.from ?? r.author) ?? "Someone", 80),
+      at: str(r.at),
+      text: body,
+    };
+  };
+
+  let place: string | null = null;
+  const thread = p.thread as Record<string, unknown> | undefined;
+  if (str(p.conversation)) {
+    place = thread ? `Thread in ${str(p.conversation)}` : str(p.conversation);
+  } else if (str(p.chat)) place = str(p.chat);
+  else if (str(p.subject)) place = str(p.subject);
+  else if (str(p.repo)) place = `${str(p.repo)}${sourceRef.match(/#\d+$/)?.[0] ?? ""}`;
+
+  const list = Array.isArray(p.messages) ? p.messages : p.latest ? [p.latest] : [];
+  const all = list.map(message).filter((m): m is EvidenceMessage => m !== null);
+  const shown = all.slice(-MESSAGES_SHOWN);
+  const first = thread ? message(thread) : null;
+  const root = first && !(shown[0]?.from === first.from && shown[0]?.text === first.text)
+    ? first
+    : null;
+  const fresh = typeof p.newMessages === "number" ? p.newMessages : all.length;
+  return {
+    place: place ? truncate(place, 120) : null,
+    messages: root ? [root, ...shown] : shown,
+    more: Math.max(0, fresh - shown.length),
+  };
 }
 
 export function lineEntry(store: Store, item: Item, visibility: number | null): LineEntry {

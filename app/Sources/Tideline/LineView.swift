@@ -87,12 +87,18 @@ struct LineView: View {
         .contentShape(Rectangle())
         .onTapGesture { if !healthy { model.openSettings() } }
       Spacer(minLength: 8)
+      Button(action: model.openScour) {
+        Image(systemName: "binoculars")
+      }
+      .buttonStyle(.borderless)
+      .help("Scour the tides: everything on the line, full screen")
       Button(action: model.tideNow) {
         Image(systemName: "arrow.clockwise")
       }
       .buttonStyle(.borderless)
       .help("Check sources now and run a tide")
       Menu {
+        Button("Scour the Tides", action: model.openScour)
         Button("Settings…", action: model.openSettings)
         Toggle(
           "Open at Login",
