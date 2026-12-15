@@ -3,7 +3,9 @@
 // to the daemon over the same connection while calling line/act/submit itself.
 
 import type { Tideline } from "./app.ts";
+import { gitFolders, setGitFolders } from "./config.ts";
 import type { InstalledCurrent } from "./host/install.ts";
+import { findRepos } from "./native/git.ts";
 import { LineRpc } from "./rpc.ts";
 import type { Scheduler } from "./scheduler.ts";
 import type { ActionKind } from "./store/store.ts";
@@ -175,6 +177,20 @@ export class DaemonServer {
       if (typeof current !== "string") throw new Error("currents.poll needs a current");
       return await this.#check(await this.#current(current));
     });
+    // The folders the git current reads pushes from, with how many repositories each holds.
+    rpc.handle("git.folders", async () => await gitFolderView(app));
+    // Replaces them (from the app's Settings), then polls the git current so it starts at once.
+    rpc.handle("git.setFolders", async (params) => {
+      const { folders } = (params ?? {}) as { folders?: unknown };
+      if (!Array.isArray(folders) || !folders.every((f) => typeof f === "string")) {
+        throw new Error("git.setFolders needs folders");
+      }
+      await setGitFolders(app.paths, folders);
+      const view = await gitFolderView(app, { fresh: true });
+      const cur = (await app.currents()).find((c) => c.id === "git");
+      if (cur) await this.#check(cur);
+      return view;
+    });
     rpc.handle("tideNow", () => {
       this.scheduler.wake({ poll: true, tide: true });
       return null;
@@ -205,6 +221,17 @@ export class DaemonServer {
       this.changed();
     }
   }
+}
+
+export async function gitFolderView(
+  app: Tideline,
+  opts: { fresh?: boolean } = {},
+): Promise<{ folders: { path: string; repos: number }[] }> {
+  const folders = [];
+  for (const path of await gitFolders(app.paths)) {
+    folders.push({ path, repos: (await findRepos([path], opts)).length });
+  }
+  return { folders };
 }
 
 async function isLive(path: string): Promise<boolean> {

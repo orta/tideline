@@ -1,7 +1,7 @@
 import { assertEquals } from "@std/assert";
 import { FakeBackend } from "../daemon/tide/fake.ts";
 import { runTide } from "../daemon/tide/tide.ts";
-import { itemContext } from "../daemon/views.ts";
+import { itemContext, lineEntry } from "../daemon/views.ts";
 import { memStore, NOW, obs } from "./helpers.ts";
 
 Deno.test("looking into an item tells where it came from", async () => {
@@ -86,4 +86,35 @@ Deno.test("looking into an item tells where it came from", async () => {
     lastEvidenceAt: NOW.toISOString(),
   });
   assertEquals([itemContext(store, own)!.origin, itemContext(store, own)!.evidence], [null, []]);
+});
+
+Deno.test("line entries carry their issues' and PRs' labels", async () => {
+  const store = memStore();
+  const pr = "github:pr/acme/app#412";
+  const issue = "github:issue/acme/app#9";
+  await store.insertObservations("github", [
+    obs({ sourceRef: pr, payload: { labels: ["app", "bug"] } }),
+    // Newer: bug was taken off.
+    obs({ sourceRef: pr, payload: { labels: ["app"] } }),
+    obs({ sourceRef: issue, payload: { labels: ["Needs Review", "\u0007APP"] } }),
+    // Newer but past the fetch budget: unknown, so the labels above still count.
+    obs({ sourceRef: issue, payload: { latest: null } }),
+  ], "m1");
+  await store.insertObservations("slack", [obs({ sourceRef: "slack:T1/C1/1", payload: {} })], "m1");
+  await runTide(
+    { store, backend: new FakeBackend(), machine: "m1", hints: [], maxObservations: 40 },
+    { now: NOW },
+  );
+
+  const items = store.listItems(["floating"]);
+  const of = (ref: string) =>
+    items.find((i) => store.observationsForItem(i.id).some((o) => o.sourceRef === ref))!;
+  const labels = (ref: string) => lineEntry(store, of(ref), null).labels;
+  assertEquals(labels(pr), ["app"]);
+  assertEquals(labels(issue), ["Needs Review", "APP"]);
+  assertEquals(labels("slack:T1/C1/1"), []);
+
+  // A merged item has every thread's labels, once each whatever the case (the newest spelling).
+  store.mergeItems(of(issue).id, of(pr).id, new Date(NOW.getTime() + 60_000));
+  assertEquals(labels(pr).sort(), ["APP", "Needs Review"]);
 });

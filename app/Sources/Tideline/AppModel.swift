@@ -48,6 +48,23 @@ final class AppModel: ObservableObject {
     case failed(String)
   }
 
+  /// Choosing iMessage chats in Settings. Messages' database is read only when asked for, and
+  /// Contacts asked about only then.
+  @Published var choosingIMessageChats = false
+  @Published var iMessageChats: IMessageChatList = .notLoaded
+  @Published var chosenIMessageChats = Set(IMessageApp.chosenChats)
+  @Published var priorityIMessageChats = Set(IMessageApp.priorityChats)
+  /// Whether Tideline can read Messages' database: Full Disk Access, which only the user can turn
+  /// on. Checked again whenever the app comes back to the front.
+  @Published var iMessageAccess = IMessageApp.access
+
+  enum IMessageChatList: Equatable {
+    case notLoaded, loading
+    case loaded([IMessageChat])
+    case needsAccess
+    case failed(String)
+  }
+
   /// Choosing Slack workspaces and conversations in Settings. Slack's cache is read only when
   /// asked for, since that is what may make macOS ask about other apps' data.
   @Published var choosingSlack = false
@@ -62,6 +79,24 @@ final class AppModel: ObservableObject {
   enum SlackWorkspaceList {
     case notLoaded, loading
     case loaded([SlackWorkspace])
+    case failed(String)
+  }
+
+  /// Choosing Discord servers and channels in Settings. Discord's cache is read only when asked for.
+  @Published var choosingDiscord = false
+  @Published var discordServers: DiscordServerList = .notLoaded
+  /// Which servers Tideline may read ("@me" for DMs). The app enforces this.
+  @Published var chosenDiscordServers = Set(DiscordDesktop.chosenServers)
+  /// Which channels the Discord current reads: ext/channels.json, as last read or saved.
+  @Published var discordChannels = DiscordChannelsFile.load()
+  /// What "Select Channels I've Talked In" did, per server.
+  @Published var discordNotes: [String: String] = [:]
+  /// Watches Discord's window while choosing, to learn names as the user clicks around Discord.
+  private var discordWatch: Task<Void, Never>?
+
+  enum DiscordServerList {
+    case notLoaded, loading
+    case loaded([DiscordServer])
     case failed(String)
   }
 
@@ -126,6 +161,7 @@ final class AppModel: ObservableObject {
       connection = .connected
       supervisor.markHealthy()
       await refresh()
+      loadGitFolders()
     } catch {
       conn?.close()
       conn = nil
@@ -233,6 +269,62 @@ final class AppModel: ObservableObject {
       do {
         let check = try await conn.call("currents.poll", ["current": current.id], as: SecretCheck.self)
         secretStates[id] = check.ok ? nil : .failed(check.error ?? "Signal couldn't be read.")
+      } catch {
+        secretStates[id] = .failed(error.localizedDescription)
+      }
+      await refresh()
+    }
+  }
+
+  // MARK: - iMessage
+
+  func chooseIMessageChats() {
+    choosingIMessageChats = true
+    if case .loaded = iMessageChats { return }
+    iMessageChats = .loading
+    Task {
+      // Names come from Contacts. Ask now, while the user is choosing: never in the background.
+      _ = await ContactNames.requestAccess()
+      iMessageAccess = IMessageApp.access
+      switch iMessageAccess {
+      case .denied:
+        iMessageChats = .needsAccess
+      case .missing:
+        iMessageChats = .failed("Messages hasn't been used on this Mac yet.")
+      case .allowed:
+        do {
+          let chats = try await Task.detached { try IMessageReader.shared.recentChats() }.value
+          iMessageChats = .loaded(chats)
+        } catch {
+          iMessageChats = .failed(error.localizedDescription)
+        }
+      }
+    }
+  }
+
+  func setIMessageChat(_ id: String, chosen: Bool) {
+    if chosen { chosenIMessageChats.insert(id) } else { chosenIMessageChats.remove(id) }
+    IMessageApp.chosenChats = chosenIMessageChats.sorted()
+    if !chosen { setIMessagePriority(id, on: false) }
+  }
+
+  /// Starring a chat chooses it too: a chat can't matter most and go unread.
+  func setIMessagePriority(_ id: String, on: Bool) {
+    if on { priorityIMessageChats.insert(id) } else { priorityIMessageChats.remove(id) }
+    IMessageApp.priorityChats = priorityIMessageChats.sorted()
+    if on, !chosenIMessageChats.contains(id) { setIMessageChat(id, chosen: true) }
+  }
+
+  /// Done choosing: read the chosen chats now rather than at the next scheduled poll.
+  func finishChoosingIMessageChats(current: CurrentStatus) {
+    choosingIMessageChats = false
+    guard !chosenIMessageChats.isEmpty, let conn else { return }
+    let id = "\(current.id)/chats"
+    secretStates[id] = .checking
+    Task {
+      do {
+        let check = try await conn.call("currents.poll", ["current": current.id], as: SecretCheck.self)
+        secretStates[id] = check.ok ? nil : .failed(check.error ?? "Messages couldn't be read.")
       } catch {
         secretStates[id] = .failed(error.localizedDescription)
       }
@@ -356,6 +448,143 @@ final class AppModel: ObservableObject {
     return text
   }
 
+  // MARK: - Discord
+
+  func reloadDiscordChannels() {
+    discordChannels = DiscordChannelsFile.load()
+  }
+
+  func chooseDiscord() {
+    choosingDiscord = true
+    reloadDiscordChannels()
+    discordServers = .loading
+    Task {
+      do {
+        let list = try await Task.detached { try DiscordReader.shared.allServers() }.value
+        discordServers = .loaded(list)
+      } catch {
+        discordServers = .failed(error.localizedDescription)
+      }
+    }
+    // Discord keeps no names on disk: while the chooser is open, each channel the user opens in
+    // Discord gets its name from the window title.
+    // It stops when choosing does, or after a while if Settings was closed mid-choice.
+    discordWatch?.cancel()
+    discordWatch = Task { [weak self] in
+      let until = Date().addingTimeInterval(15 * 60)
+      while !Task.isCancelled, Date() < until {
+        try? await Task.sleep(for: .seconds(1))
+        guard let self, self.choosingDiscord else { return }
+        guard case .loaded = self.discordServers else { continue }
+        let learned = await Task.detached { DiscordReader.shared.learnFromWindow() }.value
+        guard learned, self.choosingDiscord,
+          let list = try? await Task.detached(operation: { try DiscordReader.shared.allServers() }).value
+        else { continue }
+        self.discordServers = .loaded(list)
+      }
+    }
+  }
+
+  func cancelChoosingDiscord() {
+    choosingDiscord = false
+    discordWatch?.cancel()
+    discordWatch = nil
+  }
+
+  func setDiscordServer(_ s: DiscordServer, on: Bool) {
+    if on { chosenDiscordServers.insert(s.id) } else { chosenDiscordServers.remove(s.id) }
+    DiscordDesktop.chosenServers = chosenDiscordServers.sorted()
+    if on { editDiscordChannels { $0.ensure(s) } }
+  }
+
+  func setDiscordChannel(_ c: DiscordChannel, chosen: Bool, in s: DiscordServer) {
+    editDiscordChannels { $0.set(c, chosen: chosen, in: s) }
+  }
+
+  func setDiscordStar(_ c: DiscordChannel, on: Bool, in s: DiscordServer) {
+    editDiscordChannels { $0.setStar(c, on, in: s) }
+  }
+
+  func setDiscordAll(_ on: Bool, in s: DiscordServer) {
+    editDiscordChannels { $0.setAll(on, in: s) }
+  }
+
+  /// Chooses every channel where the cache holds a message the user sent in the last `days` days.
+  func chooseDiscordChannelsTalkedIn(_ s: DiscordServer, days: Double = 7) {
+    let since = Date().timeIntervalSince1970 - days * 86_400
+    let recent = s.channels.filter { ($0.lastYours ?? 0) >= since }
+    let added = recent.filter { !discordChannels.isChosen($0, in: s) }
+    editDiscordChannels { file in
+      for c in added { file.set(c, chosen: true, in: s) }
+    }
+    discordNotes[s.id] =
+      recent.isEmpty
+      ? "Nothing of yours from the last week is cached."
+      : added.isEmpty
+        ? "All \(recent.count) were already chosen."
+        : "Added \(added.count) of \(recent.count)."
+  }
+
+  /// Re-reads the file before changing it: Claude may have edited it since.
+  private func editDiscordChannels(_ change: (inout DiscordChannelsFile) -> Void) {
+    var file = DiscordChannelsFile.load()
+    change(&file)
+    do {
+      try file.save()
+      discordChannels = file
+    } catch {
+      notice = "Couldn't save Discord's channel list: \(error.localizedDescription)"
+    }
+  }
+
+  /// Done choosing: read now rather than at the next scheduled poll.
+  func finishChoosingDiscord(current: CurrentStatus) {
+    cancelChoosingDiscord()
+    discordNotes = [:]
+    discordServers = .notLoaded
+    guard !chosenDiscordServers.isEmpty, let conn else { return }
+    let id = "\(current.id)/chats"
+    secretStates[id] = .checking
+    Task {
+      do {
+        let check = try await conn.call("currents.poll", ["current": current.id], as: SecretCheck.self)
+        secretStates[id] = check.ok ? nil : .failed(check.error ?? "Discord couldn't be read.")
+      } catch {
+        secretStates[id] = .failed(error.localizedDescription)
+      }
+      await refresh()
+    }
+  }
+
+  /// What's chosen in the servers that are turned on, from ext/channels.json alone.
+  var discordSummaryText: String {
+    var channels = 0
+    var starred = 0
+    var everything = 0
+    var allDMs = false
+    var servers = 0
+    for id in chosenDiscordServers {
+      if id != DiscordDesktop.directMessages { servers += 1 }
+      guard let s = discordChannels.summary(for: id) else { continue }
+      channels += s.channels
+      starred += s.starred
+      if s.all, id == DiscordDesktop.directMessages {
+        allDMs = true
+      } else if s.all {
+        everything += 1
+      }
+    }
+    var parts: [String] = []
+    if channels > 0 { parts.append(channels == 1 ? "1 channel" : "\(channels) channels") }
+    if everything > 0 { parts.append(everything == 1 ? "all of 1 server" : "all of \(everything) servers") }
+    if allDMs { parts.append("all DMs") }
+    guard !parts.isEmpty else { return "None" }
+    var text = parts.joined(separator: " + ")
+    if servers > 1, everything == 0 { text += " in \(servers) servers" }
+    if starred > 0 { text += ", \(starred) ★" }
+    return text
+  }
+
   /// Looks for the tools the setup screen can borrow logins from.
   func findSetupTools() {
     Task {
@@ -378,6 +607,67 @@ final class AppModel: ObservableObject {
       }
       await setSecret(current, secret, value: token)
     }
+  }
+
+  // MARK: - Git
+
+  /// Served by the daemon itself, on every platform, so it never waits on the app.
+  static let gitCapability = "git.pushes"
+  /// The folders the git current reads pushes from, kept in the daemon's config.json. Nil until
+  /// the daemon has said.
+  @Published var gitFolders: [GitFolder]? = nil
+
+  func loadGitFolders() {
+    guard let conn else { return }
+    Task {
+      if let res = try? await conn.call("git.folders", nil, as: GitFolders.self) {
+        gitFolders = res.folders
+      }
+    }
+  }
+
+  /// Asks for folders to watch, then has the daemon save them and read them straight away.
+  func addGitFolders(current: CurrentStatus) {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.allowsMultipleSelection = true
+    panel.prompt = "Watch"
+    panel.message =
+      "Choose the folder you keep your code in. Tideline reads pushes from the git repositories "
+      + "in it, up to three folders down."
+    panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+    NSApp.activate(ignoringOtherApps: true)
+    guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+    setGitFolders((gitFolders ?? []).map(\.path) + panel.urls.map(\.path), current: current)
+  }
+
+  func removeGitFolder(_ folder: GitFolder, current: CurrentStatus) {
+    setGitFolders((gitFolders ?? []).map(\.path).filter { $0 != folder.path }, current: current)
+  }
+
+  private func setGitFolders(_ paths: [String], current: CurrentStatus) {
+    guard let conn else {
+      notice = "Not connected to the daemon yet."
+      return
+    }
+    let id = "\(current.id)/chats"
+    secretStates[id] = .checking
+    Task {
+      do {
+        let res = try await conn.call("git.setFolders", ["folders": paths], as: GitFolders.self)
+        gitFolders = res.folders
+        secretStates[id] = nil
+      } catch {
+        secretStates[id] = .failed(error.localizedDescription)
+      }
+      await refresh()
+    }
+  }
+
+  func gitSummary(_ folders: [GitFolder]) -> String {
+    let repos = folders.reduce(0) { $0 + $1.repos }
+    return "\(repos) repositor\(repos == 1 ? "y" : "ies")"
   }
 
   // MARK: - Actions
@@ -428,6 +718,12 @@ final class AppModel: ObservableObject {
     closePanel()
   }
 
+  /// What made a tide think an item is done, e.g. the push on GitHub.
+  func openDoneEvidence(_ item: LineItem) {
+    guard let url = item.doneSuggestion?.url, ItemLink.open(url) else { return }
+    closePanel()
+  }
+
   func panelShown() {
     focusRequest += 1
     Task { await refresh() }
@@ -466,12 +762,14 @@ final class AppModel: ObservableObject {
   var visibleFloating: [LineItem] { matching(floating) }
   var visibleKept: [LineItem] { matching(kept) }
 
-  /// Local, as-you-type matching on titles and people. Milestone 4 adds FTS and embeddings.
+  /// Local, as-you-type matching on titles, people and GitHub labels. Milestone 4 adds FTS and
+  /// embeddings.
   private func matching(_ items: [LineItem]) -> [LineItem] {
     let words = draft.lowercased().split(whereSeparator: \.isWhitespace)
     guard !words.isEmpty else { return items }
     return items.filter { item in
-      let haystack = ([item.title] + item.people.map(\.name)).joined(separator: " ").lowercased()
+      let haystack = ([item.title] + item.people.map(\.name) + (item.labels ?? []))
+        .joined(separator: " ").lowercased()
       return words.allSatisfy { haystack.contains($0) }
     }
   }

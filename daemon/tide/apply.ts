@@ -88,6 +88,28 @@ export function applyOps(
       case "rescore":
         store.setImportance(resolve(op.item), op.importance, now);
         break;
+      case "retitle": {
+        const id = resolve(op.item);
+        if (statusNow(id) !== "floating") {
+          skipped.push({ op, reason: `skipped: the user changed ${op.item} meanwhile` });
+          break;
+        }
+        store.setTitle(id, truncate(clean(op.title), 140), now);
+        break;
+      }
+      case "suggest_done": {
+        const id = resolve(op.item);
+        if (statusNow(id) !== "kept") {
+          skipped.push({ op, reason: `skipped: the user changed ${op.item} meanwhile` });
+          break;
+        }
+        store.suggestDone(id, {
+          reason: truncate(clean(op.reason), 200),
+          observationIds: observationIds(op.evidence),
+          tideId,
+        }, now);
+        break;
+      }
       case "wash_out": {
         const id = resolve(op.item);
         if (statusNow(id) !== "floating") {

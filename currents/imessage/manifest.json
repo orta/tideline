@@ -1,0 +1,11 @@
+{
+  "id": "imessage",
+  "version": "0.1.0",
+  "name": "iMessage",
+  "description": "New messages in the Messages chats you choose (iMessage, SMS and RCS), read from Messages on this Mac. Names come from your Contacts; phone numbers and email addresses are never copied. Tapbacks and unsent messages are left out.",
+  "schedule": { "everyMinutes": 2 },
+  "net": [],
+  "native": ["imessage.messages"],
+  "secrets": [],
+  "urgentKinds": ["mention"]
+}

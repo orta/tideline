@@ -1,0 +1,4 @@
+{
+  "about": "Which Discord channels Tideline reads. Tideline's Settings and Claude both edit this file. Only servers turned on in Settings are ever read: this file picks channels inside them. Key a server by its id (as Settings writes it) or its name, and direct messages by \"@me\". A channel is {\"id\": \"123…\"}, {\"name\": \"#general\"} or, in \"@me\", {\"name\": \"@sam\"}; give both id and name when you know them. Names work only once Tideline has learned them, so prefer ids. \"star\": true marks one that matters most. \"all\": true reads every channel Discord has loaded in that server (every DM, for \"@me\").",
+  "servers": {}
+}

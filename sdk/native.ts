@@ -15,6 +15,15 @@ export const NATIVE_CAPABILITIES = [
   // Messages from Slack Desktop's local cache, in the workspaces the user turned on in the app's
   // Settings. macOS only; the app reads the cache and enforces the choice of workspaces.
   "slack.messages",
+  // Messages from Discord Desktop's local cache, in the servers the user turned on in the app's
+  // Settings. macOS only; the app reads the cache and enforces the choice of servers.
+  "discord.messages",
+  // New messages from the Messages chats (iMessage, SMS, RCS) the user chose in the app's
+  // Settings. macOS only; the app reads Messages' database and enforces the choice of chats.
+  "imessage.messages",
+  // The user's pushes from git repositories in the folders they chose. Served by the daemon
+  // itself on every platform; it reads git's logs and sends repo, branch and commit messages.
+  "git.pushes",
 ] as const;
 
 export type NativeCapability = typeof NATIVE_CAPABILITIES[number];

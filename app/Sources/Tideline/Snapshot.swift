@@ -15,28 +15,80 @@ enum Snapshot {
     write(view, to: path, dark: dark)
   }
 
-  /// The Settings window, before GitHub is connected or after. With `slack`, only the Slack
-  /// section, mid-choice.
-  static func renderSettings(to path: String, dark: Bool, connected: Bool, slack: Bool = false) {
+  /// The Settings window. Before anything is connected it opens on GitHub's setup; connected, on
+  /// Signal mid-choice. With `slack`, `discord` or `imessage`, that pane mid-choice. `pane`
+  /// ("general", "tide" or a current's id) picks another.
+  static func renderSettings(
+    to path: String, dark: Bool, connected: Bool, slack: Bool = false, discord: Bool = false,
+    imessage: Bool = false, pane: String? = nil
+  ) {
+    let nav = SettingsNavigation()
+    let model: AppModel
     if slack {
-      write(SettingsView(model: sampleSlackModel()).background(Color(nsColor: .windowBackgroundColor)), to: path, dark: dark)
-      return
-    }
-    let model = AppModel(preview: [], kept: [], status: sampleStatus(connected: connected))
-    model.ghPath = "/opt/homebrew/bin/gh"
-    model.chosenSignalChats = connected ? ["s1", "s3"] : []
-    model.prioritySignalChats = connected ? ["s1"] : []
-    if connected {
-      // Mid-choice, so the chooser's layout shows too.
-      model.choosingSignalChats = true
+      model = sampleSlackModel()
+      nav.pane = .current("slack")
+    } else if discord {
+      model = sampleDiscordModel()
+      nav.pane = .current("discord")
+    } else if imessage {
+      model = AppModel(preview: [], kept: [], status: sampleStatus(connected: true))
+      nav.pane = .current("imessage")
+      model.chosenIMessageChats = ["m1", "m4"]
+      model.priorityIMessageChats = ["m1"]
+      model.choosingIMessageChats = true
       let day: TimeInterval = 86_400
-      model.signalChats = .loaded([
-        SignalChat(id: "s1", name: "Alex Example", isGroup: false, isNoteToSelf: false, activeAt: Date().addingTimeInterval(-600)),
-        SignalChat(id: "s2", name: "Climbing crew", isGroup: true, isNoteToSelf: false, activeAt: Date().addingTimeInterval(-day / 3)),
-        SignalChat(id: "s3", name: "Note to Self", isGroup: false, isNoteToSelf: true, activeAt: Date().addingTimeInterval(-day)),
+      model.iMessageChats = .loaded([
+        IMessageChat(id: "m1", name: "Alex Example", isGroup: false, isNoteToSelf: false, textService: nil, activeAt: Date().addingTimeInterval(-300)),
+        IMessageChat(id: "m2", name: "Sam, Priya and 2 others", isGroup: true, isNoteToSelf: false, textService: nil, activeAt: Date().addingTimeInterval(-day / 4)),
+        IMessageChat(id: "m3", name: "+44 7700 900123", isGroup: false, isNoteToSelf: false, textService: "SMS", activeAt: Date().addingTimeInterval(-day / 2)),
+        IMessageChat(id: "m4", name: "Note to Self", isGroup: false, isNoteToSelf: true, textService: nil, activeAt: Date().addingTimeInterval(-day * 2)),
+      ])
+    } else {
+      model = AppModel(preview: [], kept: [], status: sampleStatus(connected: connected))
+      model.chosenSignalChats = connected ? ["s1", "s3"] : []
+      model.prioritySignalChats = connected ? ["s1"] : []
+      nav.pane = .current(connected ? "signal" : "github")
+      if connected {
+        // Mid-choice, so the chooser's layout shows too.
+        model.choosingSignalChats = true
+        let day: TimeInterval = 86_400
+        model.signalChats = .loaded([
+          SignalChat(id: "s1", name: "Alex Example", isGroup: false, isNoteToSelf: false, activeAt: Date().addingTimeInterval(-600)),
+          SignalChat(id: "s2", name: "Climbing crew", isGroup: true, isNoteToSelf: false, activeAt: Date().addingTimeInterval(-day / 3)),
+          SignalChat(id: "s3", name: "Note to Self", isGroup: false, isNoteToSelf: true, activeAt: Date().addingTimeInterval(-day)),
+        ])
+      }
+    }
+    model.ghPath = "/opt/homebrew/bin/gh"
+    if !imessage {
+      // Not this Mac's own choices: the sample shouldn't depend on who renders it.
+      model.chosenIMessageChats = []
+      model.priorityIMessageChats = []
+    }
+    model.iMessageAccess = .allowed
+    if !slack {
+      // Not this Mac's own choices: the sample shouldn't depend on who renders it.
+      model.chosenSlackWorkspaces = connected ? ["TACME"] : []
+      model.slackChannels = SlackChannelsFile(json: [
+        "workspaces": ["TACME": ["name": "Acme", "channels": [["id": "C1", "name": "#eng-platform"]]]]
       ])
     }
-    write(SettingsView(model: model).background(Color(nsColor: .windowBackgroundColor)), to: path, dark: dark)
+    if !discord {
+      model.chosenDiscordServers = []
+      model.discordChannels = DiscordChannelsFile(json: [:])
+    }
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    model.gitFolders =
+      connected
+      ? [GitFolder(path: home + "/dev", repos: 144), GitFolder(path: home + "/Work", repos: 0)]
+      : []
+    switch pane {
+    case nil: break
+    case "general": nav.pane = .general
+    case "tide": nav.pane = .tide
+    case let id?: nav.pane = .current(id)
+    }
+    writeWindow(SettingsController.makeWindow(model: model, nav: nav), to: path, dark: dark)
   }
 
   /// Scouring the tides, fully open, on a 1512×982 screen with painted stand-in windows. With
@@ -92,7 +144,7 @@ enum Snapshot {
       return LineItem(
         id: "x\(i)", alias: 100 + i, title: "\(b.title) (\(i / base.count + 1))", status: b.status,
         importance: b.importance, visibility: (b.visibility ?? 0.3) * 0.7, lastActivity: b.lastActivity,
-        people: b.people, url: b.url, source: b.source)
+        people: b.people, url: b.url, source: b.source, labels: b.labels)
     }
   }
 
@@ -125,7 +177,7 @@ enum Snapshot {
         id: "s\(i)", alias: 10 + i, title: row.0, status: "floating", importance: min(1, row.1 + 0.1),
         visibility: row.1, lastActivity: ago(hours: Double(i) * 2.5 + 1),
         people: row.3.map { Person(name: $0.0, role: $0.1) }, url: "https://example.com",
-        source: row.2)
+        source: row.2, labels: row.2 == "github" ? ["app"] : nil)
     }
   }
 
@@ -188,13 +240,7 @@ enum Snapshot {
   }
 
   private static func sampleSlackModel() -> AppModel {
-    let status = sampleStatus(connected: true)
-    let model = AppModel(
-      preview: [], kept: [],
-      status: DaemonStatus(
-        version: status.version, machine: status.machine, isTideMachine: true, pending: 0,
-        spent24h: 0, lastTide: nil, currents: status.currents.filter { $0.id == "slack" },
-        tide: nil))
+    let model = AppModel(preview: [], kept: [], status: sampleStatus(connected: true))
     let now = Date().timeIntervalSince1970
     func conv(
       _ id: String, _ kind: SlackConversation.Kind, _ name: String, yours: Double?, active: Double
@@ -231,6 +277,57 @@ enum Snapshot {
     return model
   }
 
+  private static func sampleDiscordModel() -> AppModel {
+    let model = AppModel(preview: [], kept: [], status: sampleStatus(connected: true))
+    let now = Date().timeIntervalSince1970
+    func channel(
+      _ id: String, _ server: String, _ kind: DiscordChannel.Kind, _ name: String?,
+      yours: Double?, active: Double, people: [String] = [], preview: String? = nil,
+      parentName: String? = nil
+    ) -> DiscordChannel {
+      DiscordChannel(
+        id: id, server: server, kind: kind, name: name, parent: nil, parentName: parentName,
+        owner: nil, people: people, lastActivity: now - active * 3600,
+        lastYours: yours.map { now - $0 * 3600 }, cachedMessages: 13, fetchedAt: now - active * 3600,
+        preview: preview)
+    }
+    let dms = DiscordServer(
+      id: "@me", name: nil,
+      channels: [
+        channel("101", "@me", .direct, nil, yours: 3, active: 2, people: ["ned"],
+          preview: "ned: can you send me the stats by Friday?"),
+        channel("102", "@me", .group, nil, yours: nil, active: 30, people: ["elle", "Ganashal"],
+          preview: "elle: this one?"),
+      ])
+    let puzzmo = DiscordServer(
+      id: "201", name: "Puzzmo",
+      channels: [
+        channel("211", "201", .text, "big-crossword", yours: 0.5, active: 0.5),
+        channel("212", "201", .thread, "Typeshift is no longer showing totals", yours: nil, active: 20,
+          parentName: "feedback"),
+        channel("213", "201", .text, nil, yours: nil, active: 48,
+          preview: "Winterbay: new puzzle drops at midnight UTC"),
+        channel("214", "201", .text, "general-site-discussion", yours: nil, active: 70),
+      ])
+    let other = DiscordServer(
+      id: "301", name: nil,
+      channels: [channel("311", "301", .text, nil, yours: nil, active: 100, preview: "bot: build passed")])
+    model.chosenDiscordServers = ["201", "@me"]
+    model.discordChannels = DiscordChannelsFile(json: [
+      "servers": [
+        "201": [
+          "name": "Puzzmo",
+          "channels": [["id": "211", "name": "#big-crossword", "star": true], ["id": "213"]],
+        ],
+        "@me": ["name": "Direct Messages", "all": true],
+      ]
+    ])
+    model.discordNotes = ["201": "Added 1 of 1."]
+    model.choosingDiscord = true
+    model.discordServers = .loaded([dms, puzzmo, other])
+    return model
+  }
+
   private static func write<V: View>(_ view: V, to path: String, dark: Bool) {
     let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
     let hosting = NSHostingView(rootView: view)
@@ -245,6 +342,23 @@ enum Snapshot {
     guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else { return }
     hosting.cacheDisplay(in: hosting.bounds, to: rep)
     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+  }
+
+  /// A real window, title bar and toolbar included, drawn off to the side where it can't be seen.
+  private static func writeWindow(_ window: NSWindow, to path: String, dark: Bool) {
+    NSApp.setActivationPolicy(.accessory)
+    window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    window.setContentSize(NSSize(width: 760, height: 620))
+    window.alphaValue = 0
+    window.orderFrontRegardless()
+    // Let SwiftUI lay out, and bridge the title and toolbar into the window.
+    RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+    guard let frame = window.contentView?.superview,
+      let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)
+    else { return }
+    frame.cacheDisplay(in: frame.bounds, to: rep)
+    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    window.orderOut(nil)
   }
 
   private static func ago(hours: Double) -> String {
@@ -264,12 +378,21 @@ enum Snapshot {
   private static var sampleKept: [LineItem] {
     [
       LineItem(
+        id: "k3", alias: 8, title: "Fix the flaky retry test in acme/app", status: "kept",
+        importance: 0.6, visibility: nil, lastActivity: ago(hours: 5),
+        people: [Person(name: "lee", role: "requester")], url: "https://example.com",
+        source: "github", labels: nil,
+        doneSuggestion: DoneSuggestion(
+          reason: "Pushed “Stop the retry test racing the clock” to acme/app",
+          at: ago(hours: 0.2), url: "https://github.com/acme/app/commit/abc")),
+      LineItem(
         id: "k1", alias: 6, title: "Call the plumber", status: "kept", importance: 0.5,
-        visibility: nil, lastActivity: ago(hours: 20), people: [], url: nil, source: nil),
+        visibility: nil, lastActivity: ago(hours: 20), people: [], url: nil, source: nil,
+        labels: nil),
       LineItem(
         id: "k2", alias: 7, title: "Send Sam the onboarding checklist", status: "kept",
         importance: 0.6, visibility: nil, lastActivity: ago(hours: 3),
-        people: [Person(name: "sam", role: "should_tell")], url: nil, source: nil),
+        people: [Person(name: "sam", role: "should_tell")], url: nil, source: nil, labels: nil),
     ]
   }
 
@@ -280,7 +403,7 @@ enum Snapshot {
       id: "f\(n)", alias: n, title: title, status: "floating", importance: visibility,
       visibility: visibility, lastActivity: ago(hours: hours),
       people: people.map { Person(name: $0.0, role: $0.1) }, url: "https://example.com",
-      source: "github")
+      source: "github", labels: ["app"])
   }
 
   private static func sampleStatus(connected: Bool) -> DaemonStatus {
@@ -306,6 +429,14 @@ enum Snapshot {
       polledAt: connected ? ago(hours: 0.02) : nil, lastError: nil,
       account: connected ? "Sam Sample" : nil, missing: [], secrets: [],
       native: ["signal.messages"], unavailable: [])
+    let imessage = CurrentStatus(
+      id: "imessage", name: "iMessage",
+      description: "New messages in the Messages chats you choose (iMessage, SMS and RCS), read "
+        + "from Messages on this Mac. Names come from your Contacts; phone numbers and email "
+        + "addresses are never copied. Tapbacks and unsent messages are left out.",
+      polledAt: connected ? ago(hours: 0.02) : nil, lastError: nil,
+      account: connected ? "Sam Sample" : nil, missing: [], secrets: [],
+      native: ["imessage.messages"], unavailable: [])
     let slack = CurrentStatus(
       id: "slack", name: "Slack",
       description: "New messages in the Slack channels and DMs you choose, read from Slack "
@@ -313,10 +444,39 @@ enum Snapshot {
       polledAt: connected ? ago(hours: 0.03) : nil, lastError: nil,
       account: connected ? "Sam Sample" : nil, missing: [], secrets: [],
       native: ["slack.messages"], unavailable: [])
+    let discord = CurrentStatus(
+      id: "discord", name: "Discord",
+      description: "Messages in the Discord channels and DMs you choose, read from the Discord "
+        + "app's cache on this Mac as they were when you last opened each one. Spoilers and code "
+        + "are left out.",
+      polledAt: connected ? ago(hours: 0.03) : nil, lastError: nil,
+      account: connected ? "Sam Sample" : nil, missing: [], secrets: [],
+      native: ["discord.messages"], unavailable: [])
+    let git = CurrentStatus(
+      id: "git", name: "Git",
+      description: "Your pushes from the git repositories in folders you choose, read from git's "
+        + "own logs on this machine. Commit messages only, never code. Pushes tell Tideline what "
+        + "you've finished.",
+      polledAt: connected ? ago(hours: 0.02) : nil, lastError: nil,
+      account: connected ? "Sam Sample" : nil, missing: [], secrets: [],
+      native: ["git.pushes"], unavailable: [])
+    let email = CurrentStatus(
+      id: "jmap", name: "Email",
+      description: "New mail in your Fastmail inbox, read over JMAP with a read-only token. Mailing "
+        + "lists, newsletters and automated mail are left out, and email ranks below your other "
+        + "sources.",
+      polledAt: nil, lastError: nil, account: nil, missing: ["secret token"],
+      secrets: [
+        SecretStatus(
+          key: "token", set: false, label: "Fastmail API token",
+          help: "A read-only JMAP token. In Fastmail: Settings → Privacy & Security → Manage API "
+            + "tokens → New API token, type JMAP, with Read-only access.",
+          url: "https://www.fastmail.help/hc/en-us/articles/5254602856719", importFrom: nil)
+      ], native: [], unavailable: [])
     return DaemonStatus(
       version: "0.1.0", machine: "sample", isTideMachine: true, pending: 3, spent24h: 0.42,
       lastTide: TideSummary(startedAt: ago(hours: 0.1), status: "ok", costUsd: 0.03, error: nil),
-      currents: [github, signal, slack],
+      currents: [github, signal, imessage, slack, discord, git, email],
       tide: TideInfo(backend: "claude-cli", claudePath: "/usr/local/bin/claude", model: "sonnet"))
   }
 }

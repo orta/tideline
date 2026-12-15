@@ -10,7 +10,9 @@ export interface Rejected {
 
 /**
  * Checks the model's ops one by one. Schema-valid ops can still be refused: unknown refs, ops on
- * closed items other than attach_evidence, and any attempt to wash out or merge away a kept item.
+ * closed items other than attach_evidence, any attempt to wash out, merge away or rename a kept
+ * item, and suggest_done on anything but a kept item (the user confirms it; floating items wash
+ * out).
  * A rejected op is dropped and logged; the rest of the tide still applies.
  */
 export function checkOps(
@@ -114,6 +116,28 @@ export function checkOps(
       case "rescore":
         if (target(op.item)) accepted.push(op);
         break;
+      case "retitle": {
+        const status = target(op.item);
+        if (!status) break;
+        if (status !== "floating") {
+          reject(`${op.item} is kept; kept items keep their titles`);
+          break;
+        }
+        accepted.push(op);
+        break;
+      }
+      case "suggest_done": {
+        const status = target(op.item);
+        if (!status) break;
+        if (status !== "kept") {
+          reject(
+            `${op.item} is ${status}; suggest_done is for kept items (wash_out floating ones)`,
+          );
+          break;
+        }
+        if (evidenceOk(op.evidence)) accepted.push(op);
+        break;
+      }
     }
   }
   return { accepted, rejected };

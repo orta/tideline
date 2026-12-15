@@ -1,9 +1,11 @@
 import { parseArgs } from "@std/cli/parse-args";
+import { resolve } from "@std/path";
 import { Tideline } from "./app.ts";
-import { writeDefaultConfig } from "./config.ts";
+import { gitFolders, setGitFolders, writeDefaultConfig } from "./config.ts";
 import { factorsFor, theLine, visibility } from "./fade.ts";
 import { approveManifest, installBundled } from "./host/install.ts";
 import { consoleLogger } from "./log.ts";
+import { findRepos, gitPushes } from "./native/git.ts";
 import { Scheduler } from "./scheduler.ts";
 import { ALREADY_RUNNING_EXIT, AlreadyRunning, DaemonServer } from "./server.ts";
 import type { ActionKind, Item } from "./store/store.ts";
@@ -18,6 +20,9 @@ Setup
   currents approve <id>         accept a current's new manifest permissions
   secret set <current> <key>    store a secret read from stdin
                                   e.g. gh auth token | tideline secret set github token
+  git folders                   the folders whose repositories the git current reads pushes from
+  git add <folder> | git remove <folder>
+  git check [--days n]          the pushes it finds, without storing anything
 
 Running
   poll [<current>]              poll currents now
@@ -31,6 +36,8 @@ The line
   kept                          items you've kept
   show <n>                      one item with its people and evidence
   keep <n> | dismiss <n> | done <n> | reopen <n>
+                                when a tide thinks a kept item is done, done <n> says yes and
+                                  keep <n> says not yet
 
 Inspecting
   people                        everyone linked to items
@@ -41,7 +48,7 @@ Inspecting
 async function main(argv: string[]): Promise<number> {
   const args = parseArgs(argv, {
     boolean: ["dry-run", "verbose", "help", "force"],
-    string: ["backend", "model", "limit"],
+    string: ["backend", "model", "limit", "days"],
     alias: { h: "help", v: "verbose" },
   });
   const [cmd, ...rest] = args._.map(String);
@@ -59,6 +66,8 @@ async function main(argv: string[]): Promise<number> {
         return rest[0] === "approve" ? await approve(app, rest[1]) : await currents(app);
       case "secret":
         return await secret(app, rest);
+      case "git":
+        return await gitCommand(app, rest, Number(args.days ?? 2));
       case "poll":
         return await poll(app, rest[0]);
       case "tide":
@@ -317,6 +326,67 @@ async function setUp(app: Tideline): Promise<void> {
   }
 }
 
+async function gitCommand(app: Tideline, rest: string[], days: number): Promise<number> {
+  const [sub, ...folders] = rest;
+  const current = await gitFolders(app.paths);
+  if (sub === "add" || sub === "remove") {
+    if (folders.length === 0) return usage(`git ${sub} <folder>`);
+    let next: string[];
+    if (sub === "add") {
+      next = [...current, ...folders];
+    } else {
+      const home = Deno.env.get("HOME") ?? "";
+      const gone = new Set(folders.map((f) => {
+        const path = f === "~" || f.startsWith("~/") ? home + f.slice(1) : resolve(f);
+        return path.length > 1 ? path.replace(/\/+$/, "") : path;
+      }));
+      next = current.filter((f) => !gone.has(f));
+      if (next.length === current.length) {
+        console.error(`Not one of the git folders: ${folders.join(", ")}`);
+        return 1;
+      }
+    }
+    await setGitFolders(app.paths, next);
+    return await gitCommand(app, ["folders"], days);
+  }
+  if (sub === "check") {
+    if (current.length === 0) {
+      console.log("No git folders yet. Add one: tideline git add ~/dev");
+      return 0;
+    }
+    const started = performance.now();
+    const res = await gitPushes(current, { sinceMs: Date.now() - days * 86_400_000 });
+    const ms = Math.round(performance.now() - started);
+    console.log(
+      `${res.repos} repositories, ${res.pushes.length} pushes in the last ${days} days (${ms} ms)\n`,
+    );
+    for (const p of res.pushes) {
+      const n = p.commits.length + p.more;
+      console.log(
+        `  ${ago(new Date(p.at).toISOString()).padStart(4)}  ${
+          p.slug ?? p.repo
+        } ${p.branch}  ${n} commit${n === 1 ? "" : "s"} of yours${p.before ? "" : ", new branch"}`,
+      );
+      for (const c of p.commits.slice(0, 3)) {
+        console.log(`          ${truncate(clean(c.subject), 90)}`);
+      }
+    }
+    return 0;
+  }
+  if (sub !== undefined && sub !== "folders") {
+    return usage("git folders | add <folder> | remove <folder> | check");
+  }
+  if (current.length === 0) {
+    console.log("No git folders yet. Add one: tideline git add ~/dev");
+    return 0;
+  }
+  for (const f of current) {
+    const n = (await findRepos([f], { fresh: true })).length;
+    console.log(`  ${f}  ${n} repositor${n === 1 ? "y" : "ies"}`);
+  }
+  return 0;
+}
+
 // ---- the line ----------------------------------------------------------------------------
 
 function line(app: Tideline): number {
@@ -339,7 +409,15 @@ function kept(app: Tideline): number {
     console.log("Nothing kept yet. Keep something from the line: tideline keep <n>");
     return 0;
   }
-  for (const item of items) console.log(`  ${itemLine(app, item)}`);
+  for (const item of items) {
+    console.log(`  ${itemLine(app, item)}`);
+    const s = app.store.pendingDoneSuggestion(item);
+    if (s) {
+      console.log(
+        `        Done? ${clean(s.reason)}  (done ${item.alias} · keep ${item.alias} for not yet)`,
+      );
+    }
+  }
   return 0;
 }
 
@@ -374,6 +452,11 @@ function show(app: Tideline, ref: string | undefined): number {
       ` · last activity ${ago(item.lastEvidenceAt)} ago`,
   );
   if (item.notes) console.log(`\n${clean(item.notes)}`);
+  const suggestion = app.store.pendingDoneSuggestion(item);
+  if (suggestion) {
+    console.log(`\nDone? ${clean(suggestion.reason)}`);
+    console.log(`  done ${item.alias} to close it, keep ${item.alias} for not yet`);
+  }
 
   const people = app.store.itemPeople(item.id).filter((p) => !p.isSelf);
   if (people.length) {
@@ -401,10 +484,13 @@ function show(app: Tideline, ref: string | undefined): number {
 function act(app: Tideline, kind: ActionKind, ref: string | undefined): number {
   const item = findItem(app, ref);
   if (!item) return 1;
+  const notYet = kind === "keep" && app.store.pendingDoneSuggestion(item) !== null;
   const status = app.store.recordAction(item.id, kind, app.machine);
   const verb = { keep: "Kept", dismiss: "Dismissed", done: "Done", reopen: "Reopened" }[kind];
   console.log(
-    `${verb} #${item.alias}: ${clean(item.title)}${status === item.status ? " (no change)" : ""}`,
+    `${verb} #${item.alias}: ${clean(item.title)}${
+      notYet ? " (not done yet)" : status === item.status ? " (no change)" : ""
+    }`,
   );
   if (kind === "done") {
     for (const p of app.store.itemPeople(item.id).filter((p) => p.role === "should_tell")) {

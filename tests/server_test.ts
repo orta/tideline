@@ -64,8 +64,8 @@ Deno.test("the app connects, works the line, and serves native calls back", asyn
   const hello = await client.call<{ machine: string }>("hello", { client: "app" });
   assertEquals(hello.machine, app.machine);
 
-  // The daemon can now reach the app's native features.
-  assertEquals(await app.bridge.capabilities(), ["notify"]);
+  // The daemon can now reach the app's native features, beside the ones it serves itself.
+  assertEquals(await app.bridge.capabilities(), ["git.pushes", "notify"]);
   await app.bridge.call("notify", { title: "hi" });
   assertEquals(nativeCalls, [{ method: "notify", params: { title: "hi" } }]);
 

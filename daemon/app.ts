@@ -1,11 +1,12 @@
 import { join } from "@std/path";
 import type { Logger } from "@tideline/sdk";
-import { type Config, loadConfig, machineId, type TideBackendName } from "./config.ts";
+import { type Config, gitFolders, loadConfig, machineId, type TideBackendName } from "./config.ts";
 import { washOut } from "./fade.ts";
 import { CurrentHost } from "./host/host.ts";
 import { type InstalledCurrent, listInstalled } from "./host/install.ts";
 import { consoleLogger } from "./log.ts";
 import { AppBridge } from "./native/bridge.ts";
+import { gitPushes } from "./native/git.ts";
 import { ensureDirs, type Paths, resolvePaths } from "./paths.ts";
 import { FileSecretStore, type SecretStore } from "./secrets.ts";
 import { Store } from "./store/store.ts";
@@ -53,7 +54,10 @@ export class Tideline {
     if (!store.getSetting("tide_machine")) store.setSetting("tide_machine", machine);
     const log = opts.log ?? consoleLogger();
     const secrets = new FileSecretStore(paths.secretsFile);
-    const bridge = new AppBridge();
+    const bridge = new AppBridge({
+      "git.pushes": async (params) =>
+        gitPushes(await gitFolders(paths), (params ?? {}) as { sinceMs?: number; limit?: number }),
+    });
     const host = new CurrentHost({ secrets, bridge, log });
     return new Tideline(paths, config, machine, store, secrets, bridge, host, log);
   }

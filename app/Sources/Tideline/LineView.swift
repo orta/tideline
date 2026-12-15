@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The panel: an input on top, the line and kept items below, status at the bottom.
+/// The panel: an input on top, kept items and then the line below it, status at the bottom.
 struct LineView: View {
   @ObservedObject var model: AppModel
   @FocusState private var inputFocused: Bool
@@ -18,7 +18,14 @@ struct LineView: View {
           if let notice = model.notice {
             NoticeRow(text: notice) { model.notice = nil }
           }
-          section("The line", count: model.visibleFloating.count)
+          // What you've kept comes first: it's yours. The line, which fades, follows.
+          section("Kept", count: model.visibleKept.count)
+          if model.visibleKept.isEmpty && model.draft.isEmpty {
+            EmptyRow(text: "Keep something from the line below, or type above and press Return.")
+          }
+          ForEach(model.visibleKept) { ItemRow(item: $0, model: model) }
+
+          section("The line", count: model.visibleFloating.count).padding(.top, 8)
           if model.visibleFloating.isEmpty {
             EmptyRow(
               text: model.draft.isEmpty
@@ -26,12 +33,6 @@ struct LineView: View {
                 : "Nothing on the line matches. Press Return to add it.")
           }
           ForEach(model.visibleFloating) { ItemRow(item: $0, model: model) }
-
-          section("Kept", count: model.visibleKept.count).padding(.top, 8)
-          if model.visibleKept.isEmpty && model.draft.isEmpty {
-            EmptyRow(text: "Keep something from the line, or type above and press Return.")
-          }
-          ForEach(model.visibleKept) { ItemRow(item: $0, model: model) }
         }
         .padding(.vertical, 6)
       }
@@ -139,6 +140,7 @@ struct ItemRow: View {
           .font(.system(size: 11))
           .foregroundStyle(.secondary)
           .lineLimit(1)
+        if isKept, let suggestion = item.doneSuggestion { doneQuestion(suggestion) }
       }
       Spacer(minLength: 6)
       if hovering { actions }
@@ -158,6 +160,7 @@ struct ItemRow: View {
     .contextMenu {
       if !isKept { Button("Keep") { model.act(item, "keep") } }
       if isKept { Button("Done") { model.act(item, "done") } }
+      if isKept, item.doneSuggestion != nil { Button("Not Yet") { model.act(item, "keep") } }
       Button("Dismiss") { model.act(item, "dismiss") }
       if let url = item.url {
         Divider()
@@ -185,6 +188,42 @@ struct ItemRow: View {
     } else {
       VisibilityDots(value: item.visibility ?? 0).padding(.top, 6)
     }
+  }
+
+  /// A tide thinks this is done, e.g. a push that looks like it finishes it. Keep means not yet.
+  private func doneQuestion(_ s: DoneSuggestion) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(alignment: .firstTextBaseline, spacing: 5) {
+        Image(systemName: "checkmark.circle")
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(Color.accentColor)
+        Text("Done? \(s.reason)")
+          .font(.system(size: 11.5))
+          .lineLimit(2)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      HStack(spacing: 6) {
+        // Not .borderedProminent: the panel doesn't activate the app, and an inactive window
+        // draws a prominent button's label white on white.
+        Button {
+          model.act(item, "done")
+        } label: {
+          Label("Done", systemImage: "checkmark")
+        }
+        Button("Not Yet") { model.act(item, "keep") }
+        if s.url != nil {
+          Button("Show") { model.openDoneEvidence(item) }
+            .help(s.url ?? "")
+        }
+      }
+      .controlSize(.small)
+    }
+    .padding(8)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.accentColor.opacity(0.08))
+    )
+    .padding(.top, 4)
   }
 
   private var actions: some View {

@@ -9,7 +9,8 @@ MainActor.assumeIsolated {
 
   // Render with sample data and exit, for checking layouts without a daemon:
   //   Tideline --snapshot out.png [--dark] [--setup]
-  //   Tideline --snapshot-settings out.png [--dark] [--connected] [--slack]
+  //   Tideline --snapshot-settings out.png [--dark] [--connected] [--slack | --discord | --imessage]
+  //     [--pane general | tide | <current id>]
   if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
     Snapshot.render(to: args[i + 1], dark: args.contains("--dark"), setup: args.contains("--setup"))
     exit(0)
@@ -39,6 +40,43 @@ MainActor.assumeIsolated {
     Task.detached {
       do {
         let shape = try SlackReader.shared.describe()
+        let data = try JSONSerialization.data(
+          withJSONObject: shape, options: [.prettyPrinted, .sortedKeys])
+        print(String(decoding: data, as: UTF8.self))
+      } catch {
+        print("error: \(error.localizedDescription)")
+      }
+      done.signal()
+    }
+    done.wait()
+    exit(0)
+  }
+  // Tideline --discord-check: reads Discord Desktop's cache and logs and prints what it finds
+  // (counts and key names), never names or message text.
+  if args.contains("--discord-check") {
+    let done = DispatchSemaphore(value: 0)
+    Task.detached {
+      do {
+        let shape = try DiscordReader.shared.describe()
+        let data = try JSONSerialization.data(
+          withJSONObject: shape, options: [.prettyPrinted, .sortedKeys])
+        print(String(decoding: data, as: UTF8.self))
+      } catch {
+        print("error: \(error.localizedDescription)")
+      }
+      done.signal()
+    }
+    done.wait()
+    exit(0)
+  }
+  // Tideline --imessage-check: reads Messages' database and prints what Tideline makes of it
+  // (columns, counts, how many messages it could decode), never text, names, numbers or addresses.
+  // Needs Full Disk Access for whatever runs it.
+  if args.contains("--imessage-check") {
+    let done = DispatchSemaphore(value: 0)
+    Task.detached {
+      do {
+        let shape = try IMessageReader.shared.describe()
         let data = try JSONSerialization.data(
           withJSONObject: shape, options: [.prettyPrinted, .sortedKeys])
         print(String(decoding: data, as: UTF8.self))
@@ -97,7 +135,9 @@ MainActor.assumeIsolated {
   if let i = args.firstIndex(of: "--snapshot-settings"), i + 1 < args.count {
     Snapshot.renderSettings(
       to: args[i + 1], dark: args.contains("--dark"), connected: args.contains("--connected"),
-      slack: args.contains("--slack"))
+      slack: args.contains("--slack"), discord: args.contains("--discord"),
+      imessage: args.contains("--imessage"),
+      pane: args.firstIndex(of: "--pane").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil })
     exit(0)
   }
 

@@ -49,6 +49,9 @@ export function buildTideInput(
       recentEvidence: store.observationsForItem(item.id).slice(0, 3).map((o) =>
         truncate(redactCode(o.summary), 200)
       ),
+      ...(store.pendingDoneSuggestion(item)
+        ? { doneSuggested: store.pendingDoneSuggestion(item)!.reason }
+        : {}),
     };
   });
 

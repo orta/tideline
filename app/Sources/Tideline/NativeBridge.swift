@@ -5,12 +5,13 @@ import UserNotifications
 /// The native features the app offers the daemon (and, through it, currents whose manifests list
 /// them). Names match NATIVE_CAPABILITIES in sdk/native.ts.
 enum NativeBridge {
-  /// Signal and Slack only when their desktop apps are installed: without them those currents are
-  /// unavailable.
+  /// Signal, Slack and Discord only when their desktop apps are installed: without them those
+  /// currents are unavailable. Messages comes with macOS, so iMessage always is.
   static var capabilities: [String] {
-    ["notify", "ax.readWindow"]
+    ["notify", "ax.readWindow", IMessageApp.capability]
       + (SignalDesktop.isInstalled ? [SignalDesktop.capability] : [])
       + (SlackDesktop.isInstalled ? [SlackDesktop.capability] : [])
+      + (DiscordDesktop.isInstalled ? [DiscordDesktop.capability] : [])
   }
 
   static func call(_ params: Any?) async throws -> Any? {
@@ -29,6 +30,10 @@ enum NativeBridge {
       return try await Task.detached { try SignalReader.shared.messages(args) }.value
     case SlackDesktop.capability:
       return try await Task.detached { try SlackReader.shared.messages(args) }.value
+    case DiscordDesktop.capability:
+      return try await Task.detached { try DiscordReader.shared.messages(args) }.value
+    case IMessageApp.capability:
+      return try await Task.detached { try IMessageReader.shared.messages(args) }.value
     case "ax.readWindow":
       // Accessibility calls block on the other app; keep them off the main thread.
       return try await Task.detached { try Accessibility.readWindows(args) }.value

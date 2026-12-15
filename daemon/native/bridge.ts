@@ -14,13 +14,19 @@ export class NullBridge implements NativeBridge {
   }
 }
 
+/** A capability the daemon serves itself, on every platform. */
+export type LocalCapability = (params: unknown) => Promise<unknown>;
+
 /**
- * Native features offered by whichever app is connected to the daemon's socket: on macOS, the
- * Swift menu bar app. With no app connected it behaves like NullBridge, so currents that need a
- * capability show as unavailable until the app is running.
+ * Native features offered by whichever app is connected to the daemon's socket (on macOS, the
+ * Swift menu bar app), plus the few the daemon serves itself on every platform, such as
+ * git.pushes. With no app connected only those remain, so currents that need the app show as
+ * unavailable until it's running.
  */
 export class AppBridge implements NativeBridge {
   #app: LineRpc | null = null;
+
+  constructor(private local: Partial<Record<NativeCapability, LocalCapability>> = {}) {}
 
   attach(rpc: LineRpc): void {
     this.#app = rpc;
@@ -35,15 +41,19 @@ export class AppBridge implements NativeBridge {
   }
 
   async capabilities(): Promise<NativeCapability[]> {
-    if (!this.#app) return [];
+    const local = Object.keys(this.local) as NativeCapability[];
+    if (!this.#app) return local;
     try {
-      return await this.#app.call<NativeCapability[]>("native.capabilities");
+      const app = await this.#app.call<NativeCapability[]>("native.capabilities");
+      return [...local, ...app.filter((c) => !local.includes(c))];
     } catch {
-      return [];
+      return local;
     }
   }
 
   call<T>(method: NativeCapability, params?: unknown): Promise<T> {
+    const local = this.local[method];
+    if (local) return local(params) as Promise<T>;
     if (!this.#app) {
       return Promise.reject(new Error(`${method} needs the Tideline app, which isn't connected`));
     }

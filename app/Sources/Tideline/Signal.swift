@@ -1,6 +1,5 @@
 import CommonCrypto
 import Foundation
-import SQLCipher
 import Security
 
 /// Signal Desktop on this Mac: where its database is, and which chats the user lets Tideline read.
@@ -286,7 +285,7 @@ final class SignalReader: @unchecked Sendable {
   }
 
   /// The user's own ACI and profile name, from Signal's items table.
-  private static func selfIdentity(_ db: SignalDatabase) throws -> (serviceId: String?, name: String?) {
+  private static func selfIdentity(_ db: ReadOnlySQLite) throws -> (serviceId: String?, name: String?) {
     let rows = try db.rows("SELECT json FROM items WHERE id = 'uuid_id'")
     // "<aci>.<device id>"
     let value = string(json(rows.first?["json"])["value"])
@@ -298,11 +297,18 @@ final class SignalReader: @unchecked Sendable {
 
   // MARK: - Opening the database
 
-  private func withDatabase<T>(_ body: (SignalDatabase) throws -> T) throws -> T {
+  private func withDatabase<T>(_ body: (ReadOnlySQLite) throws -> T) throws -> T {
     lock.lock()
     defer { lock.unlock() }
     guard SignalDesktop.isInstalled else { throw RPCError("Signal Desktop isn't installed") }
-    let db = try SignalDatabase(path: SignalDesktop.databaseURL.path, hexKey: try key())
+    let db = try ReadOnlySQLite(
+      path: SignalDesktop.databaseURL.path, name: "Signal's database", hexKey: try key())
+    // A wrong key only shows up on the first read.
+    do {
+      _ = try db.rows("SELECT count(*) FROM sqlite_master")
+    } catch {
+      throw RPCError("Couldn't unlock Signal's database. Has Signal changed how it stores its key?")
+    }
     return try body(db)
   }
 
@@ -408,83 +414,6 @@ final class SignalReader: @unchecked Sendable {
     case let n as Int64: return n != 0
     default: return false
     }
-  }
-}
-
-/// A read-only SQLCipher connection, used only inside SignalReader's lock.
-final class SignalDatabase {
-  private var db: OpaquePointer?
-
-  init(path: String, hexKey: String) throws {
-    guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
-      let message = db.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"
-      sqlite3_close(db)
-      throw RPCError("Couldn't open Signal's database: \(message)")
-    }
-    sqlite3_busy_timeout(db, 3000)
-    // hexKey is checked to be 64 hex digits, so it's safe inside the pragma.
-    try exec("PRAGMA key = \"x'\(hexKey)'\"")
-    // A wrong key only shows up on the first read.
-    do {
-      _ = try rows("SELECT count(*) FROM sqlite_master")
-    } catch {
-      throw RPCError("Couldn't unlock Signal's database. Has Signal changed how it stores its key?")
-    }
-  }
-
-  deinit { sqlite3_close(db) }
-
-  func exec(_ sql: String) throws {
-    var err: UnsafeMutablePointer<CChar>?
-    guard sqlite3_exec(db, sql, nil, nil, &err) == SQLITE_OK else {
-      let message = err.map { String(cString: $0) } ?? "unknown error"
-      sqlite3_free(err)
-      throw RPCError("Signal database: \(message)")
-    }
-  }
-
-  func columns(_ table: String) throws -> Set<String> {
-    Set(try rows("PRAGMA table_info(\(table))").compactMap { $0["name"] as? String })
-  }
-
-  /// Rows as dictionaries. Blobs are left out: nothing Tideline reads is stored as one.
-  func rows(_ sql: String, _ args: [Any] = []) throws -> [[String: Any]] {
-    var stmt: OpaquePointer?
-    guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-      throw RPCError("Signal database: \(String(cString: sqlite3_errmsg(db)))")
-    }
-    defer { sqlite3_finalize(stmt) }
-    let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-    for (i, arg) in args.enumerated() {
-      let index = Int32(i + 1)
-      switch arg {
-      case let s as String: sqlite3_bind_text(stmt, index, s, -1, transient)
-      case let n as Int64: sqlite3_bind_int64(stmt, index, n)
-      case let n as Int: sqlite3_bind_int64(stmt, index, Int64(n))
-      default: sqlite3_bind_null(stmt, index)
-      }
-    }
-    var out: [[String: Any]] = []
-    while true {
-      let step = sqlite3_step(stmt)
-      if step == SQLITE_DONE { break }
-      guard step == SQLITE_ROW else {
-        throw RPCError("Signal database: \(String(cString: sqlite3_errmsg(db)))")
-      }
-      var row: [String: Any] = [:]
-      for c in 0..<sqlite3_column_count(stmt) {
-        let name = String(cString: sqlite3_column_name(stmt, c))
-        switch sqlite3_column_type(stmt, c) {
-        case SQLITE_INTEGER: row[name] = sqlite3_column_int64(stmt, c)
-        case SQLITE_FLOAT: row[name] = sqlite3_column_double(stmt, c)
-        case SQLITE_TEXT:
-          if let text = sqlite3_column_text(stmt, c) { row[name] = String(cString: text) }
-        default: break
-        }
-      }
-      out.append(row)
-    }
-    return out
   }
 }
 

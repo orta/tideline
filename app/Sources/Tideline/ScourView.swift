@@ -1152,7 +1152,7 @@ private struct MomentRow: View {
     case .event(let e, _):
       VStack(alignment: .leading, spacing: 3) {
         header(where: Self.describe(e), at: e.at, opens: false)
-        if e.kind == "merged", let title = e.title {
+        if e.kind == "merged" || e.kind == "done_suggested", let title = e.title {
           Text("“\(title)”")
             .font(.system(size: 12.5))
             .foregroundStyle(.white.opacity(0.72))
@@ -1193,6 +1193,7 @@ private struct MomentRow: View {
     // Kinds a place already implies say nothing more.
     let plain: Set<String> = [
       "channel", "direct", "group", "group_dm", "thread_reply", "note_to_self", "cc", "sent", "huddle",
+      "push",
     ]
     let kind = plain.contains(e.kind) ? nil : e.kind.replacingOccurrences(of: "_", with: " ")
     return [source, e.place, kind].compactMap { $0 }.joined(separator: " · ")
@@ -1205,6 +1206,8 @@ private struct MomentRow: View {
     case "dismiss": "You dismissed it"
     case "done": "You marked it done"
     case "reopen": "You reopened it"
+    case "done_suggested": "A tide thought it was done"
+    case "not_done": "You said not yet"
     default: e.kind
     }
   }
@@ -1216,6 +1219,8 @@ private struct MomentRow: View {
     case "dismiss": "xmark"
     case "done": "checkmark"
     case "reopen": "arrow.uturn.backward"
+    case "done_suggested": "questionmark.circle"
+    case "not_done": "hourglass"
     default: "circle.fill"
     }
   }
@@ -1294,12 +1299,21 @@ struct SourceStyle {
     case "slack":
       symbol = "number"
       tint = Color(red: 0.93, green: 0.58, blue: 0.82)
+    case "discord":
+      symbol = "gamecontroller.fill"
+      tint = Color(red: 0.70, green: 0.66, blue: 1.0)
     case "signal":
       symbol = "bubble.left.and.bubble.right.fill"
       tint = Color(red: 0.50, green: 0.66, blue: 1.0)
+    case "imessage":
+      symbol = "message.fill"
+      tint = Color(red: 0.55, green: 0.92, blue: 0.62)
     case "jmap":
       symbol = "envelope.fill"
       tint = Color(red: 0.98, green: 0.78, blue: 0.45)
+    case "git":
+      symbol = "arrow.triangle.branch"
+      tint = Color(red: 1.0, green: 0.62, blue: 0.48)
     case nil:
       symbol = "pencil"
       tint = Color(red: 0.55, green: 0.90, blue: 0.75)
@@ -1320,6 +1334,7 @@ struct SourceStyle {
     switch id {
     case "github": "GitHub"
     case "jmap": "Email"
+    case "git": "Git"
     default: id.prefix(1).uppercased() + id.dropFirst()
     }
   }

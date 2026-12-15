@@ -3,7 +3,7 @@
 
 import type { Tideline } from "./app.ts";
 import { theLine } from "./fade.ts";
-import type { Item, Store } from "./store/store.ts";
+import type { Item, Store, StoredObservation } from "./store/store.ts";
 import { redactCode } from "../sdk/text.ts";
 import { clean, truncate } from "./util.ts";
 
@@ -19,6 +19,11 @@ export interface LineEntry {
   people: { name: string; role: string }[];
   url: string | null;
   source: string | null;
+  /** Labels on the issues and PRs behind it, for search. Empty when there are none. */
+  labels: string[];
+  /** Kept items a tide thinks are done (e.g. the user pushed the fix), until the user answers:
+   * Done, or Keep for "not yet". */
+  doneSuggestion: { reason: string; at: string; url: string | null } | null;
 }
 
 export interface StatusView {
@@ -92,9 +97,10 @@ export interface EvidenceEntry {
 
 /** Something that happened to an item besides evidence arriving. */
 export interface ItemEvent {
-  kind: "merged" | "keep" | "dismiss" | "done" | "reopen";
+  /** not_done: the user answered a done suggestion with "not yet". */
+  kind: "merged" | "keep" | "dismiss" | "done" | "reopen" | "done_suggested" | "not_done";
   at: string;
-  /** For merged: the item folded in. */
+  /** For merged: the item folded in. For done_suggested: why the tide thought so. */
   title: string | null;
 }
 
@@ -120,11 +126,40 @@ function httpsUrl(payload: unknown): string | null {
 
 /** The newest evidence link for an item, for opening it in a browser. */
 export function itemUrl(store: Store, itemId: string): string | null {
-  for (const o of store.observationsForItem(itemId)) {
+  return newestUrl(store.observationsForItem(itemId));
+}
+
+/** `evidence` newest first, as observationsForItem gives it. */
+function newestUrl(evidence: StoredObservation[]): string | null {
+  for (const o of evidence) {
     const url = httpsUrl(o.payload);
     if (url) return url;
   }
   return null;
+}
+
+const MAX_ITEM_LABELS = 20;
+
+/**
+ * The labels a current put in its payloads (GitHub's issue and PR labels). Per thread only the
+ * newest observation that lists labels counts, so one taken off since doesn't linger; a merged
+ * item has the labels of every thread in it. `evidence` newest first.
+ */
+function itemLabels(evidence: StoredObservation[]): string[] {
+  const threads = new Set<string>();
+  const labels = new Map<string, string>();
+  for (const o of evidence) {
+    if (threads.has(o.sourceRef)) continue;
+    const list = (o.payload as { labels?: unknown } | null)?.labels;
+    if (!Array.isArray(list)) continue;
+    threads.add(o.sourceRef);
+    for (const l of list) {
+      if (typeof l !== "string") continue;
+      const label = truncate(clean(l), 50);
+      if (label && !labels.has(label.toLowerCase())) labels.set(label.toLowerCase(), label);
+    }
+  }
+  return [...labels.values()].slice(0, MAX_ITEM_LABELS);
 }
 
 export function itemContext(store: Store, itemId: string, limit = 8): ItemContext | null {
@@ -140,7 +175,18 @@ export function itemContext(store: Store, itemId: string, limit = 8): ItemContex
       at: m.at,
       title: truncate(clean(m.title), 140),
     })),
-    ...store.itemActions(itemId).map((a) => ({ kind: a.kind, at: a.at, title: null })),
+    ...store.itemActions(itemId).map((a) => ({
+      kind: a.notDone ? "not_done" as const : a.kind,
+      at: a.at,
+      title: null,
+    })),
+    ...(item.doneSuggestion
+      ? [{
+        kind: "done_suggested" as const,
+        at: item.doneSuggestion.at,
+        title: truncate(clean(item.doneSuggestion.reason), 200),
+      }]
+      : []),
   ].sort((a, b) => a.at.localeCompare(b.at));
   return {
     id: item.id,
@@ -165,8 +211,8 @@ export function itemContext(store: Store, itemId: string, limit = 8): ItemContex
 const MESSAGES_SHOWN = 3;
 
 /** Where an observation happened and what was said, from the payload shapes the first-party
- * currents write (Slack, Signal and email keep messages; GitHub keeps the latest comment). Anything
- * else falls back to the summary. */
+ * currents write (Slack, Discord, Signal, iMessage and email keep messages; GitHub keeps the latest
+ * comment). Anything else falls back to the summary. */
 function said(
   payload: unknown,
   sourceRef: string,
@@ -191,6 +237,7 @@ function said(
     place = thread ? `Thread in ${str(p.conversation)}` : str(p.conversation);
   } else if (str(p.chat)) place = str(p.chat);
   else if (str(p.subject)) place = str(p.subject);
+  else if (str(p.repo) && str(p.branch)) place = `${str(p.repo)}, ${str(p.branch)}`;
   else if (str(p.repo)) place = `${str(p.repo)}${sourceRef.match(/#\d+$/)?.[0] ?? ""}`;
 
   const list = Array.isArray(p.messages) ? p.messages : p.latest ? [p.latest] : [];
@@ -213,6 +260,7 @@ export function lineEntry(store: Store, item: Item, visibility: number | null): 
     name: clean(p.displayName),
     role: p.role,
   }));
+  const evidence = store.observationsForItem(item.id);
   return {
     id: item.id,
     alias: item.alias,
@@ -222,8 +270,21 @@ export function lineEntry(store: Store, item: Item, visibility: number | null): 
     visibility,
     lastActivity: item.lastEvidenceAt,
     people,
-    url: itemUrl(store, item.id),
+    url: newestUrl(evidence),
     source: store.itemCurrents(item.id)[0] ?? null,
+    labels: itemLabels(evidence),
+    doneSuggestion: doneSuggestion(store, item),
+  };
+}
+
+function doneSuggestion(store: Store, item: Item): LineEntry["doneSuggestion"] {
+  const s = store.pendingDoneSuggestion(item);
+  if (!s) return null;
+  const evidence = s.observationIds.map((id) => store.getObservation(id)).filter((o) => o !== null);
+  return {
+    reason: truncate(clean(s.reason), 200),
+    at: s.at,
+    url: newestUrl(evidence.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))),
   };
 }
 

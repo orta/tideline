@@ -1,0 +1,11 @@
+{
+  "id": "discord",
+  "version": "0.1.0",
+  "name": "Discord",
+  "description": "Messages in the Discord channels and DMs you choose, read from the Discord app's cache on this Mac as they were when you last opened each one. Spoilers and code are left out.",
+  "schedule": { "everyMinutes": 2 },
+  "net": [],
+  "native": ["discord.messages"],
+  "secrets": [],
+  "urgentKinds": ["direct", "mention"]
+}

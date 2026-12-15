@@ -40,7 +40,14 @@ bridge**, which is a per-platform capability layer:
 | `ax.readWindow`                      | Accessibility API                                                                              | none                                                                       |
 | `audio.capture` / `audio.transcribe` | ScreenCaptureKit + on-device speech                                                            | PipeWire, later                                                            |
 | `signal.messages`                    | Signal Desktop's database: the app reads its key from the Keychain and opens it with SQLCipher | none                                                                       |
+| `imessage.messages`                  | Messages' database, with Full Disk Access; names from Contacts                                 | none                                                                       |
 | `slack.messages`                     | Slack Desktop's IndexedDB cache, which the app decodes                                         | none: a Slack current on Linux would need the Slack API                    |
+| `discord.messages`                   | Discord Desktop's HTTP cache, which the app decodes                                            | none                                                                       |
+| `git.pushes`                         | the daemon itself: git's own logs                                                              | the same                                                                   |
+
+A few capabilities need nothing from the platform but files and programs a current may not touch.
+The daemon serves those itself on every platform (`AppBridge`'s local capabilities), beside whatever
+the app offers.
 
 The daemon asks the bridge which capabilities it has. A current whose manifest needs a capability
 the platform lacks is shown as **unavailable**; it never half-runs. The scheduler skips it, and the
@@ -61,6 +68,30 @@ no source is connected. After that, the rest are optional and wait in Settings.
   without opening it, so background polls never prompt.
 - The current skips disappearing, view-once and deleted messages and stories. It replaces monospace
   with `[code]` and spoilers with `[spoiler]`.
+
+**iMessage** (`currents/imessage`, `app/Sources/Tideline/IMessage.swift`):
+
+- Messages keeps iMessage, SMS and RCS history in `~/Library/Messages/chat.db`, plain SQLite.
+  Reading it takes Full Disk Access, which macOS never asks for, so Settings sends the user to
+  Privacy & Security. With no chats chosen, the app answers without opening it.
+- The app answers `imessage.messages` only for the chats the user chose in Settings. A current may
+  narrow that set, never widen it. Starred chats arrive with `priority: true`. A person's iMessage
+  and SMS threads share a `chat_identifier` and count as one chat.
+- Numbers and addresses never cross: actor handles go to the tide, so chats and people are opaque
+  ids (a SHA-256 of the identifier, so the same on every Mac). Names come from Contacts, asked for
+  when the user first chooses chats; background polls never prompt. Someone not in Contacts is
+  "Unknown contact", and their actor has no name.
+- `ContactNames` reads all of Contacts once every ten minutes and matches numbers itself. Never look
+  a number up with `predicateForContacts(matching: CNPhoneNumber)`. On macOS that fetch raises an
+  Objective-C exception inside Contacts, which Swift can't catch, so the app dies.
+- Since macOS 13 most messages have no `text`: it's in `attributedBody`, an NSArchiver typedstream.
+  The app reads only the string after the first `NSString` class. It never unarchives, since
+  NSUnarchiver makes whatever classes an archive names.
+- Tapbacks, stickers, group events, unsent messages and Send Later messages not yet sent are
+  dropped. A mention is `__kIMMentionConfirmedMention` naming one of the user's own handles
+  (`account_login`, `last_addressed_handle`); an inline reply to the user counts too. A chat with
+  the user's own handle is `note_to_self`, and the received echo of each note is dropped.
+- `Tideline --imessage-check` prints columns and counts, never text, names or numbers.
 
 **Slack** (`currents/slack`, `app/Sources/Tideline/Slack.swift`):
 
@@ -88,6 +119,80 @@ no source is connected. After that, the rest are optional and wait in Settings.
   `slack://channel?team=…&id=…&message=…`. The team comes from the link's host, noted
   (`slackTeamsByHost`) whenever the cache is read. With no Slack or an unknown host, the https link
   opens as before. Item URLs themselves stay https, for the CLI and Linux.
+
+**Discord** (`currents/discord`, `app/Sources/Tideline/Discord.swift`):
+
+- Discord keeps no message store. Its Chromium HTTP cache does: each page of messages the client
+  fetched (`GET /api/v9/channels/<id>/messages`) sits there as gzip JSON, in Chromium's "simple"
+  format (`ChromiumCache.swift`). No token, no network.
+- Discord fetches a page when a channel is opened, so the cache holds what was there then. Messages
+  that arrive while it's open come over its websocket and never reach disk, so they turn up when the
+  channel is next loaded. The lookback is 3 days. The HINT tells the tide the user may already have
+  answered (`payload.seenAt`).
+- Reach and notice are split as for Slack. The app answers `discord.messages` only for servers
+  turned on in Settings, with `@me` for DMs. Which channels to read is `ext/channels.json`, by id or
+  name, and `"all": true` reads every channel Discord has loaded in a server.
+- Nothing on disk names servers or channels, and cached messages don't say their server.
+  `DiscordPlaces` (`discord-places.json` in the data folder) gathers both:
+  - Channel → server comes from `logs/renderer_js.log` (`Transitioning to /channels/<server>/<id>`),
+    reply references, and cached channel, invite and search responses.
+  - Names come from cached thread, channel, invite and `guilds/<id>/profile` responses, and from
+    Discord's window title (Accessibility) paired with the last logged route. A pair counts only
+    when two looks in a row agree. While the Settings chooser is open the app looks every second, so
+    clicking through Discord names things.
+  - A channel whose server isn't known is never offered or read.
+- Forums hold no messages: each post is a thread. Choosing a forum in Settings chooses every post in
+  it, and the current marks them `forum_post`. Live posts reach Discord over its websocket, so a
+  post is read once the user opens it. The log's route (`/channels/<server>/<forum>/threads/<post>`)
+  says which forum it's in. A post's opening message has the post's own id, which marks it as a post
+  even when it was opened from a link. Opening a forum also caches its archived posts
+  (`channels/<forum>/threads/search?archived=true`). That names them and marks the forum as one, but
+  they are rarely recent enough to read.
+- The user's id is Local Storage's `user_id_cache` (`LevelDB.swift`). The `token` keys beside it are
+  never decoded. The cache also holds webhook tokens and billing, so only the endpoints above are.
+- The first read looks at every cache file's header (~100k files, ~1.5 s in release); later reads
+  open only changed files (~0.3 s). Pages fetched over three weeks ago are skipped.
+  `Tideline --discord-check` prints what it finds.
+- Links open in Discord: `ItemLink.swift` turns `https://discord.com/channels/…` into
+  `discord://-/channels/…`.
+
+**Git** (`currents/git`, `daemon/native/git.ts`):
+
+- A successful push moves the remote-tracking branch, and git logs `update by push` in
+  `.git/logs/refs/remotes/<remote>/<branch>`. That's there whatever pushed (the CLI, an editor,
+  GitHub Desktop) and whatever hooks the repo has. So there are no hooks to install and no git
+  config to change; a global `core.hooksPath` would be ignored by every repo that sets its own
+  (husky).
+- Reach is the folders in `config.json` (`git.folders`), set in Settings or with
+  `tideline git add <folder>`. Repositories are found up to three folders down, not inside
+  `node_modules` or hidden folders. A worktree counts as its repository.
+- The daemon serves `git.pushes` itself, on macOS and Linux. A current can't read outside its own
+  folder or run programs, and shouldn't: a repo's git config can run commands. It sends a
+  projection: repo, branch, the remote's host and owner/repo (never its URL, which may hold a
+  token), and the user's own commit messages without trailers. Never diffs, file names, or anyone
+  else's commits.
+- A push's commits are what it added that no branch on the remote had at that moment, so a rebase
+  onto main or a deploy branch isn't new work. "At that moment" comes from the other branches' logs,
+  so reading a few minutes late gives the same answer. A push with none of the user's commits is
+  dropped.
+- Pushes never make items. They close them: the tide `wash_out`s a floating item a push resolves,
+  and `suggest_done`s a kept one. The app asks "Done?" with Done, Not Yet and Show.
+- `tideline git check [--days n]` prints what it finds without storing anything.
+
+**GitHub** (`currents/github`):
+
+- It reads the notifications API, which covers review requests, mentions, assignments and replies.
+  For each thread it fetches the latest comment, the issue or PR, and a PR's reviews.
+- `state` (`open | closed | merged`) comes from the issue or PR. Merging or closing notifies, so a
+  merged PR's items wash out.
+- Automated reviews (`review.ts`): a `[bot]` comment laid out under severity headings is a review.
+  Only its critical section reaches the tide as `latest.review.critical`, and only that makes an
+  item. Claude's status line ("Claude finished @orta's task") is stripped, so it doesn't count as a
+  mention.
+- `answered` (`approved | reviewed | thumbs_up`) means the user dealt with the latest activity: they
+  reviewed since then (and weren't re-requested), or their latest comment has a 👍 in it. The tide
+  treats that as done. Reactions don't count. The user's own comments and reviews move the thread's
+  `updated_at`, so they arrive as notifications.
 
 **Email** (`currents/jmap`):
 
@@ -139,7 +244,7 @@ Tideline.app (Swift, signed; macOS only)
   ├─ Menu bar + input panel (SwiftUI)
   ├─ NativeBridge: JSON-RPC over a Unix socket (two-way)
   │    app serves: ax.readWindow · calendar.events · contacts.lookup · audio.capture/transcribe · keychain · notify
-  │    daemon serves: hello · line · item.context · status · act · submit · secrets.set · tideNow  and pushes items.changed
+  │    daemon serves: hello · line · item.context · status · act · submit · secrets.set · git.folders/setFolders · tideNow  and pushes items.changed
   └─ Supervises the daemon (restarts it on crash); Open at Login via SMAppService
 
 daemon (Deno; same code on macOS and Linux)
@@ -181,6 +286,10 @@ the socket. The daemon notices those commits by polling `PRAGMA data_version` an
 - `daemon` exits with code 3 if another daemon owns the socket; the app then connects to that one
   instead.
 - The Swift structs in `Models.swift` mirror `daemon/views.ts` by hand until codegen exists.
+- **Settings** (`Settings.swift`) is laid out like System Settings: a sidebar with a coloured icon
+  for General, Tide and each current, and one pane for each. A new current gets its icon and colour
+  in `PaneLook.source`; without one it gets a generic icon. Check the layout with
+  `Tideline --snapshot-settings out.png [--pane general | tide | <current id>] [--dark]`.
 - **Scour the tides** (`Scour.swift`, `ScourView.swift`, `WindowCapture.swift`): a full-screen
   takeover, like Time Machine, opened from the panel's binoculars.
   - The frontmost windows slide into a sea at the bottom and bob there. Clicking one closes the
@@ -226,6 +335,9 @@ sandbox that agent-written code.
 3. **items**: derived state.
    - **Statuses:** `floating → kept → done | dismissed | washed_out`. An item merged into another is
      `washed_out` with `merged_into` set.
+   - **Done suggestions:** a tide may think a kept item is done (`done_suggestion`). It shows until
+     the user's next action on the item: done, dismiss, or keep, which means "not yet" and is logged
+     with `{"declined":"done"}`.
    - **Evidence:** each item links back to the observations it came from.
    - **People:** each item links to people through `item_people(item_id, person_id, role)`, where
      `role ∈ requester | stakeholder | waiting_on | should_tell`. When an item is done,
@@ -309,13 +421,15 @@ capabilities the manifest lists and the platform has.
   - Currents strip their own code formats too, such as Signal's monospace.
   - Any future LLM call (the input box, the improver's samples) must do the same.
 - Output: a list of typed ops validated against `schemas/tide-ops.json`: `create`,
-  `attach_evidence`, `merge`, `link_person`, `rescore`, `wash_out`, `suggest_tell`. Apply them in
-  one transaction.
+  `attach_evidence`, `merge`, `link_person`, `rescore`, `retitle`, `wash_out`, `suggest_tell`,
+  `suggest_done`. Apply them in one transaction.
 - The tide has **no tools**. It can only emit ops on the local database, which limits what a prompt
   injection hidden in someone's message can do. The applier narrows this further:
   - the tide can only `wash_out` or `merge` away **floating** items, never kept ones
   - for closed items it can only `attach_evidence`, which absorbs repeats of something the user
     already dismissed
+  - it can't close a kept item, only `suggest_done` one, which the user confirms
+  - it can only `retitle` floating items; a kept item keeps its title
 - The model only sets an item's `importance`. Visibility and washing out are computed in code
   (`daemon/fade.ts`) from importance, recency, the amount of evidence, the people involved, and that
   current's dismiss rate.
@@ -372,9 +486,14 @@ tideline/
     native/     per-platform bridge
   sdk/        TS types for currents and the bridge
   schemas/    JSON Schemas (observation, tide ops, manifest), later codegen'd to Swift
-  currents/   first-party cores: github, signal (macOS), slack (macOS), jmap (email), then discord, calendar, calls
+  currents/   first-party cores: github, signal (macOS), imessage (macOS), slack (macOS), discord (macOS), jmap (email), git, then calendar, calls
   tests/      deno tests; tests/fixtures holds test currents
 ```
+
+## Git
+
+This is a one-person project. Commit on `main` and push to `main`. Don't make branches or pull
+requests.
 
 ## Build order
 
@@ -390,9 +509,9 @@ tideline/
    - `tideline replay` reporting a scorecard (must-surface recall, noise, cost, latency), not just a
      diff
    - the Anthropic API backend
-3. **Swift app (macOS):** menu bar, input panel, the two-way bridge, a Signal current, a Slack
-   current that reads Slack Desktop's cache and a bundled `deno` (done), then Keychain secrets and
-   Swift types generated from the schemas.
+3. **Swift app (macOS):** menu bar, input panel, the two-way bridge, a Signal current, Slack and
+   Discord currents that read those apps' caches, and a bundled `deno` (done), then Keychain secrets
+   and Swift types generated from the schemas.
 4. **Input box matching:** FTS5 and embeddings.
 5. **Improver.**
 6. **Later:**

@@ -1,0 +1,10 @@
+{
+  "id": "git",
+  "version": "0.1.0",
+  "name": "Git",
+  "description": "Your pushes from the git repositories in folders you choose, read from git's own logs on this machine. Commit messages only, never code. Pushes tell Tideline what you've finished.",
+  "schedule": { "everyMinutes": 2 },
+  "net": [],
+  "native": ["git.pushes"],
+  "secrets": []
+}

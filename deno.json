@@ -2,7 +2,8 @@
   "tasks": {
     "tideline": "deno run -A daemon/cli.ts",
     "test": "deno test -A",
-    "check": "deno check daemon/ sdk/ currents/ tests/"
+    "check": "deno check daemon/ sdk/ currents/ tests/",
+    "reload": "app/reload.sh"
   },
   "imports": {
     "@tideline/sdk": "./sdk/mod.ts",

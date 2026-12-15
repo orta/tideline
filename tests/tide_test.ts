@@ -151,6 +151,40 @@ Deno.test("merge folds a floating item into another", async () => {
   assertEquals(merged[0].mergedInto, survivor.id);
 });
 
+Deno.test("retitle renames a floating item, never a kept one", async () => {
+  const store = memStore();
+  await store.insertObservations(
+    "github",
+    [obs(), obs({ sourceRef: "github:pr/acme/app#2" })],
+    "m1",
+    NOW,
+  );
+  await tide(store, new FakeBackend());
+  const [a, b] = store.listItems(["floating"]).sort((x, y) => x.alias - y.alias);
+  store.recordAction(b.id, "keep", "m1", NOW);
+  const keptTitle = store.getItem(b.id)!.title;
+
+  await store.insertObservations("github", [obs({ summary: "ping" })], "m1", NOW);
+  let input: TideInput | undefined;
+  const ref = (id: string) => input!.items.find((i) => i.title === store.getItem(id)!.title)!.ref;
+  const outcome = await tide(
+    store,
+    new FakeBackend((inp) => {
+      input = inp;
+      return {
+        ops: [
+          { op: "retitle", item: ref(a.id), title: "Review the retry logic PR" },
+          { op: "retitle", item: ref(b.id), title: "Something else" },
+        ],
+      };
+    }),
+  );
+  assertEquals(outcome?.accepted.map((o) => o.op), ["retitle"]);
+  assertMatch(outcome!.rejected[0].reason, /kept items keep their titles/);
+  assertEquals(store.getItem(a.id)?.title, "Review the retry logic PR");
+  assertEquals(store.getItem(b.id)?.title, keptTitle);
+});
+
 Deno.test("a tide doesn't wash out an item the user kept while it was thinking", async () => {
   const store = memStore();
   await store.insertObservations("github", [obs()], "m1", NOW);

@@ -37,7 +37,10 @@
           "audio.transcribe",
           "notify",
           "signal.messages",
-          "slack.messages"
+          "slack.messages",
+          "discord.messages",
+          "imessage.messages",
+          "git.pushes"
         ]
       }
     },

@@ -24,6 +24,14 @@ export interface StoredObservation {
   origin: string;
 }
 
+/** A tide's guess that a kept item is done, waiting for the user to say. */
+export interface DoneSuggestion {
+  reason: string;
+  at: string;
+  observationIds: string[];
+  tideId: string | null;
+}
+
 export interface Item {
   id: string;
   alias: number;
@@ -36,6 +44,8 @@ export interface Item {
   lastEvidenceAt: string;
   closedAt: string | null;
   mergedInto: string | null;
+  /** The latest, whether or not the user has answered it: see pendingDoneSuggestion. */
+  doneSuggestion: DoneSuggestion | null;
 }
 
 export interface ItemPerson {
@@ -250,6 +260,11 @@ export class Store {
       kind: r.kind as string,
       count: Number(r.count),
     }));
+  }
+
+  getObservation(id: string): StoredObservation | null {
+    const r = this.get("SELECT * FROM observations WHERE id = ?", id);
+    return r ? toObservation(r) : null;
   }
 
   recentObservations(limit: number): StoredObservation[] {
@@ -522,13 +537,43 @@ export class Store {
     ).map((r) => ({ title: r.title as string, at: r.at as string }));
   }
 
-  /** The user's decisions on an item, oldest first. */
-  itemActions(itemId: string): { kind: ActionKind; at: string }[] {
+  /** The user's decisions on an item, oldest first. `notDone`: a keep that answered "done?". */
+  itemActions(itemId: string): { kind: ActionKind; at: string; notDone: boolean }[] {
     return this.all(
-      "SELECT kind, at FROM actions WHERE item_id = ? ORDER BY at ASC, id ASC",
+      "SELECT kind, at, payload FROM actions WHERE item_id = ? ORDER BY at ASC, id ASC",
       itemId,
     )
-      .map((r) => ({ kind: r.kind as ActionKind, at: r.at as string }));
+      .map((r) => ({
+        kind: r.kind as ActionKind,
+        at: r.at as string,
+        notDone: (r.payload as string).includes('"declined":"done"'),
+      }));
+  }
+
+  /**
+   * The item's done suggestion while it still needs an answer: the item is kept and the user
+   * hasn't acted on it since. Done, dismiss and "not yet" (a keep) all answer it.
+   */
+  pendingDoneSuggestion(item: Item): DoneSuggestion | null {
+    const s = item.doneSuggestion;
+    if (!s || item.status !== "kept") return null;
+    const last = this.get("SELECT MAX(at) AS at FROM actions WHERE item_id = ?", item.id)
+      ?.at as string | null;
+    return last && last >= s.at ? null : s;
+  }
+
+  suggestDone(
+    itemId: string,
+    s: { reason: string; observationIds: string[]; tideId: string | null },
+    now = new Date(),
+  ): void {
+    const at = now.toISOString();
+    this.run(
+      "UPDATE items SET done_suggestion = ?, updated_at = ? WHERE id = ?",
+      JSON.stringify({ ...s, at }),
+      at,
+      itemId,
+    );
   }
 
   evidenceCount(itemId: string): number {
@@ -608,6 +653,15 @@ export class Store {
     );
   }
 
+  setTitle(itemId: string, title: string, now = new Date()): void {
+    this.run(
+      "UPDATE items SET title = ?, updated_at = ? WHERE id = ?",
+      title,
+      now.toISOString(),
+      itemId,
+    );
+  }
+
   setStatus(itemId: string, status: ItemStatus, now = new Date()): void {
     const at = now.toISOString();
     const closedAt = CLOSED_STATUSES.includes(status) ? at : null;
@@ -649,8 +703,15 @@ export class Store {
 
   // ---- actions -------------------------------------------------------------------------
 
-  /** Records the user's decision and applies it to the item in the same transaction. */
+  /**
+   * Records the user's decision and applies it to the item in the same transaction. Keeping an
+   * item that a tide thinks is done answers "not yet", which the action's payload notes.
+   */
   recordAction(itemId: string, kind: ActionKind, origin: string, now = new Date()): ItemStatus {
+    const item = this.getItem(itemId);
+    const payload = kind === "keep" && item && this.pendingDoneSuggestion(item)
+      ? '{"declined":"done"}'
+      : "{}";
     const status: ItemStatus = kind === "keep"
       ? "kept"
       : kind === "dismiss"
@@ -660,10 +721,11 @@ export class Store {
       : "floating";
     this.tx(() => {
       this.run(
-        "INSERT INTO actions (id, item_id, kind, payload, at, origin) VALUES (?, ?, ?, '{}', ?, ?)",
+        "INSERT INTO actions (id, item_id, kind, payload, at, origin) VALUES (?, ?, ?, ?, ?, ?)",
         monotonicUlid(),
         itemId,
         kind,
+        payload,
         now.toISOString(),
         origin,
       );
@@ -806,7 +868,25 @@ export class Store {
       lastEvidenceAt: r.last_evidence_at as string,
       closedAt: r.closed_at as string | null,
       mergedInto: r.merged_into as string | null,
+      doneSuggestion: parseSuggestion(r.done_suggestion),
     };
+  }
+}
+
+function parseSuggestion(v: unknown): DoneSuggestion | null {
+  if (typeof v !== "string") return null;
+  try {
+    const s = JSON.parse(v);
+    return typeof s?.reason === "string" && typeof s?.at === "string"
+      ? {
+        reason: s.reason,
+        at: s.at,
+        observationIds: Array.isArray(s.observationIds) ? s.observationIds : [],
+        tideId: typeof s.tideId === "string" ? s.tideId : null,
+      }
+      : null;
+  } catch {
+    return null;
   }
 }
 

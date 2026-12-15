@@ -23,5 +23,8 @@
   <true/>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <!-- Asked when the user chooses iMessage chats, to name chats and people. -->
+  <key>NSContactsUsageDescription</key>
+  <string>Tideline names your iMessage chats and the people in them from your Contacts, so it never needs to copy phone numbers or email addresses.</string>
 </dict>
 </plist>

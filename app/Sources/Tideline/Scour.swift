@@ -477,7 +477,9 @@ final class ScourModel: ObservableObject {
   func matches(_ item: LineItem) -> Bool {
     let words = query.lowercased().split(whereSeparator: \.isWhitespace)
     guard !words.isEmpty else { return true }
-    let haystack = ([item.title, "#\(item.alias)", item.source ?? "mine"] + item.people.map(\.name))
+    let haystack =
+      ([item.title, "#\(item.alias)", item.source ?? "mine"] + item.people.map(\.name)
+      + (item.labels ?? []))
       .joined(separator: " ").lowercased()
     return words.allSatisfy { haystack.contains($0) }
   }

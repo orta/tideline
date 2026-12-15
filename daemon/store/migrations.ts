@@ -137,4 +137,11 @@ CREATE VIEW dismissals AS
     version: 2,
     sql: `ALTER TABLE cursors ADD COLUMN account TEXT;`,
   },
+  {
+    // A tide's suggestion that a kept item is done (e.g. the user pushed the fix), as JSON:
+    // {reason, at, observationIds, tideId}. Written by the tide machine like the rest of items;
+    // the user's answer is an action, so it stays shown only until the item's next action.
+    version: 3,
+    sql: `ALTER TABLE items ADD COLUMN done_suggestion TEXT;`,
+  },
 ];

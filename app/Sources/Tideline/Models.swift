@@ -19,6 +19,29 @@ struct LineItem: Codable, Identifiable, Hashable {
   let people: [Person]
   let url: String?
   let source: String?
+  /// Labels on the issues and PRs behind it, for search. Missing from older daemons.
+  let labels: [String]?
+  /// A tide thinks this kept item is done (e.g. you pushed the fix), until you say: Done, or Keep
+  /// for "not yet". Missing from older daemons.
+  var doneSuggestion: DoneSuggestion? = nil
+}
+
+struct DoneSuggestion: Codable, Hashable {
+  let reason: String
+  let at: String
+  /// What showed it, e.g. the push on GitHub.
+  let url: String?
+}
+
+/// A folder whose git repositories the git current reads pushes from.
+struct GitFolder: Codable, Hashable, Identifiable {
+  let path: String
+  let repos: Int
+  var id: String { path }
+}
+
+struct GitFolders: Codable {
+  let folders: [GitFolder]
 }
 
 struct LineResponse: Codable {

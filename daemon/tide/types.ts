@@ -16,8 +16,10 @@ export type Op =
   | { op: "merge"; from: string; into: string; reason?: string }
   | { op: "link_person"; item: string; identity: IdentityRef; role: Role }
   | { op: "rescore"; item: string; importance: number; reason?: string }
+  | { op: "retitle"; item: string; title: string; reason?: string }
   | { op: "wash_out"; item: string; reason: string }
-  | { op: "suggest_tell"; item: string; identity: IdentityRef; message: string };
+  | { op: "suggest_tell"; item: string; identity: IdentityRef; message: string }
+  | { op: "suggest_done"; item: string; evidence: string[]; reason: string };
 
 /** What the model sees. Refs are short (i3, o7) so it can't mangle ULIDs. */
 export interface TideInput {
@@ -37,6 +39,8 @@ export interface TideItemView {
   sourceRefs: string[];
   people: { name: string; role: Role; identities: IdentityRef[] }[];
   recentEvidence: string[];
+  /** Kept items already waiting for the user to confirm they're done: why the tide thought so. */
+  doneSuggested?: string;
 }
 
 export interface TideObservationView {
